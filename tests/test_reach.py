@@ -599,9 +599,11 @@ def _main_of_jarvis(monkeypatch: pytest.MonkeyPatch, *, door: bool) -> list[str]
     monkeypatch.setattr(store, "init_db", lambda: None)
     monkeypatch.setattr(jarvis, "_user_id", lambda: USER)
 
-    def door_loop(respond: Any, *, after_pass: Any = None) -> None:
+    def door_loop(respond: Any, *, after_pass: Any = None, beside: Any = None) -> None:
         started.append("door, beating" if after_pass is jarvis._heartbeat else "door")
         assert respond("done 99", "door-x") == "Task not found."  # the owner's id is bound
+        # the door room is read beside jarvis's own, for the same owner
+        assert beside.func is jarvis.door_room and beside.keywords == {"user_id": USER}
 
     monkeypatch.setattr(jarvis.matrix, "loop", door_loop)
     monkeypatch.setattr(jarvis, "poll_loop", lambda: started.append("telegram"))

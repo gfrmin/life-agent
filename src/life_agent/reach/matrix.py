@@ -39,6 +39,12 @@ If the owner has left it, or declined, he is invited again when jarvis starts.
 What it does not do: a sync answers at most 50 messages since the last one, and one sent
 while jarvis was away beyond that is not read (it is said in the log). A swipe-reply is
 read as a message, without the lines it quotes; an edit is not read.
+
+THE DOOR ROOM is read beside this one, by the same loop (reach/words.py): what he says in
+the one room every agent's items are shown in, and no other agent takes, the door's keeper
+passes on to jarvis. ``DOOR_KEEPER`` names the keeper's account (``keeper``). The loop
+waits on jarvis's hand-in room as well as its own, so that what the keeper passes on is
+read as it comes.
 """
 
 from __future__ import annotations
@@ -64,6 +70,7 @@ ROOM_NAME = "Jarvis"
 DEVICE = "LIFEAGENTJARVIS"  # one device, taken over by each sign-in
 WAIT_MS = 25_000  # how long one sync waits for something to say
 ANSWERED_KEPT = 200  # how many answered message ids are kept against a second answer
+SAID_EVENT = "in.gfrm.door.said"  # what the keeper passes on in jarvis's hand-in room
 
 
 def never_taken(status: int) -> bool:
@@ -77,6 +84,8 @@ NOT_SENT = "That answer could not be sent here: the door refused it. Ask for les
 Ask = door.Ask
 # respond(text, identity) -> the reply: jarvis.respond with the owner's id bound
 Respond = Callable[[str, str], str]
+# beside(ask, token, there, kept): what else is read each pass (the door room's words)
+Beside = Callable[[Ask, str, Mapping[str, str], dict[str, Any]], object]
 
 
 def configured() -> dict[str, str] | None:
@@ -92,6 +101,7 @@ def configured() -> dict[str, str] | None:
         "account": account,
         "me": f"@{account}:{server}",
         "owner": f"@{owner}:{server}",
+        "keeper": f"@{os.environ.get('DOOR_KEEPER', 'keeper')}:{server}",
         "state": os.environ.get("JARVIS_DOOR_STATE", str(KB / "reach" / "jarvis-door.json")),
     }
 
@@ -166,9 +176,14 @@ def _with_owner(ask: Ask, token: str, there: Mapping[str, str], room: str) -> st
     return room
 
 
-def _filter(room: str) -> str:
+def _filter(room: str, hand_in: str | None = None) -> str:
+    """What a sync is asked for: the owner's messages in jarvis's room and, once the
+    keeper has made jarvis a hand-in room, what the keeper passes on there. The second is
+    only so that the wait ends when something comes: reach/words.py reads it."""
+    rooms = [room, *([hand_in] if hand_in else [])]
+    kinds = ["m.room.message", *([SAID_EVENT] if hand_in else [])]
     return json.dumps({
-        "room": {"rooms": [room], "timeline": {"types": ["m.room.message"], "limit": 50},
+        "room": {"rooms": rooms, "timeline": {"types": kinds, "limit": 50},
                  "state": {"types": []}, "ephemeral": {"types": []},
                  "account_data": {"types": []}},
         "presence": {"types": []}, "account_data": {"types": []},
@@ -268,7 +283,9 @@ def one_pass(ask: Ask, token: str, there: Mapping[str, str], kept: dict[str, Any
     if kept.get("owed"):  # a reply made and not yet sent: send it, ask nothing again
         _deliver(ask, token, room, kept, path)
     since = kept.get("since")
-    query = {"filter": _filter(room), "timeout": str(wait_ms if since else 0)}
+    woken_by = kept.get("hand_in")
+    query = {"filter": _filter(room, woken_by if isinstance(woken_by, str) else None),
+             "timeout": str(wait_ms if since else 0)}
     if since:
         query["since"] = str(since)
     answer = door._need(*ask("GET", f"{API}/sync?{urlencode(query)}", None, token), "sync")
@@ -293,11 +310,14 @@ def one_pass(ask: Ask, token: str, there: Mapping[str, str], kept: dict[str, Any
 
 
 def loop(respond: Respond, ask: Ask | None = None, *, forever: bool = True,
-         after_pass: Callable[[], None] = lambda: None) -> None:
+         after_pass: Callable[[], None] = lambda: None,
+         beside: Beside = lambda *_: None) -> None:
     """Sign in, find or make the room, and answer what the owner says there, for as long
     as the process runs. A door that is down is waited for; it never stops Telegram.
-    `after_pass` runs after each pass that read the room (jarvis's dead-man beat), and
-    not while the door is down, so a door jarvis cannot hear is heard of."""
+    `beside` runs after each pass with the same sign-in and the same kept file: what he
+    said in the door room (reach/words.py). `after_pass` runs after each pass that read
+    both (jarvis's dead-man beat), and not while the door is down, so a door jarvis cannot
+    hear is heard of."""
     there = configured()
     if there is None:
         log.info("No door configured for jarvis: the door is not read")
@@ -315,6 +335,7 @@ def loop(respond: Respond, ask: Ask | None = None, *, forever: bool = True,
             log.info("Reading the door room %s", room)
             while True:
                 one_pass(ask, token, there, kept, respond)
+                beside(ask, token, there, kept)
                 after_pass()
                 if not forever:
                     return
