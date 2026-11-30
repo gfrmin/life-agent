@@ -93,7 +93,7 @@ def test_the_days_digest_is_one_item_named_by_its_date() -> None:
         "id": "T-2026-01-02",
         "kind": "report",
         "about": "your list for 2026-01-02",
-        "why": "the morning digest: answer it in the Jarvis room (done N, later N)",
+        "why": "the morning digest: reply here or in the Jarvis room (done N, later N)",
         "text": "TODAY'S FOCUS:\n  [1] A task",
     }
 
