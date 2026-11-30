@@ -33,12 +33,21 @@ sent, so a door that is down is sent the same words later and no model is asked 
 NOTHING IS DONE TWICE. Where it has read to in its hand-in room, what it has settled, and
 what it has written down of his words are kept in jarvis's one file on the drive
 (reach/matrix.py). The door may give the last page of a room again: what was settled is
-passed over. A task made from his words carries an identity made from his event, and new
-words for an earlier message (an edit) carry the earlier one's, so they never add a second
-task.
+passed over. A task made from his words carries an identity made from his event.
+
+NEW WORDS FOR AN EARLIER MESSAGE (an edit) are his correction of it. They are answered as
+new words, and jarvis is told which task the earlier words made, so that a task made from
+the new ones takes its place: "pay him 200", corrected to "2000", leaves one task, and it
+says 2000.
+
+WHAT WAS PASSED ON BEFORE JARVIS KEPT A RECORD IS HISTORY. The first time it reads the
+hand-in room it writes down when (``words_since``). If the file is ever lost, what the
+keeper passed on more than ``GRACE_S`` before the new record began is settled unread and
+unanswered: it was answered once already, and "done 3" must not be done again.
 
 Until the keeper has made jarvis its room and let it into the door room, nothing is read
-and nothing is wrong: it looks again once a minute.
+and nothing is wrong: it looks again once a minute. A room it knew and can no longer ask
+about (the door says 403 or 404) is looked for afresh, as one it never knew.
 """
 
 from __future__ import annotations
@@ -54,12 +63,14 @@ from life_agent.reach.keeper import client, contract
 log = logging.getLogger("jarvis.door.words")
 
 PAGE = 50  # how many of the keeper's events are asked for at once
-KEPT = 200  # how many settled events, and how many things he said, are remembered
+KEPT = 500  # how many settled events, and how many things he said, are remembered
+GRACE_S = 600  # how long before its record began the keeper's passing-on still counts
 LOOK_EVERY_S = 60.0  # how often a room the keeper has not made yet is looked for
 UNCHECKED = "Not taken: I could not check that these words were yours. Say it again?"
 CUT = "\n[cut]"
-# respond(his words, the task's identity, the keeper's line on what they were about)
-Respond = Callable[[str, str, "str | None"], str]
+# respond(his words, the task's identity, the keeper's line on what they were about, the
+# identity of the task the earlier words of this message made: None when they made none)
+Respond = Callable[[str, str, "str | None", "str | None"], str]
 
 
 def agent(account: str) -> contract.Agent:
@@ -88,22 +99,38 @@ def rooms(
     if None in known and now - float(kept.get("looked", 0)) < LOOK_EVERY_S:
         return known
     me, keeper = there["me"], there["keeper"]
-    own = client.my_room(ask, token, me, keeper, known[0], contract.room_name(there["account"]))
-    hall = client.my_room(ask, token, me, keeper, known[1], client.DOOR_ROOM)
+
+    def room(known_as: str | None, name: str) -> str | None:
+        try:
+            return client.my_room(ask, token, me, keeper, known_as, name)
+        except client.DoorError as error:
+            if known_as is None or error.status not in (403, 404):
+                raise
+            # a room it knew and may no longer ask about: looked for as one never known,
+            # or an invitation back into it would never be taken
+            return client.my_room(ask, token, me, keeper, None, name)
+
+    own = room(known[0], contract.room_name(there["account"]))
+    hall = room(known[1], client.DOOR_ROOM)
     kept.update({"hand_in": own, "hall": hall, "looked": now})
     return own, hall
 
 
-def passed_on(events: list[Mapping[str, Any]], keeper: str) -> list[tuple[str, Any]]:
-    """(the keeper's event, what it says he said) for each thing the keeper passed on, in
-    order. Only the keeper passes his words on: anybody else's event is not one."""
+def passed_on(events: list[Mapping[str, Any]], keeper: str) -> list[tuple[str, Any, int]]:
+    """(the keeper's event, what it says he said, when the door took it, in milliseconds)
+    for each thing the keeper passed on, in order. Only the keeper passes his words on:
+    anybody else's event is not one."""
     return [
-        (event["event_id"], event.get("content"))
+        (event["event_id"], event.get("content"), _ms(event.get("origin_server_ts")))
         for event in events
         if event.get("type") == contract.SAID_EVENT
         and event.get("sender") == keeper
         and isinstance(event.get("event_id"), str)
     ]
+
+
+def _ms(stamp: object) -> int:
+    return stamp if type(stamp) is int else 0
 
 
 def judge(
@@ -128,18 +155,20 @@ def judge(
 
 
 def answer_to(
-    verdict: str, heard: contract.Said, facts: Mapping[str, object], respond: Respond
+    verdict: str, heard: contract.Said, facts: Mapping[str, object], respond: Respond,
+    earlier: str | None = None,
 ) -> str | None:
     """What he is told about one thing he said, or None when nothing is said: words that
     hold are answered as jarvis answers; words that cannot be checked are said to be so;
-    a reaction, and words he took back, changed, or was answered for before, get no line."""
+    a reaction, and words he took back, changed, or was answered for before, get no line.
+    `earlier` is the identity the earlier words of this message were answered under."""
     if verdict in ("no", "late"):
         return UNCHECKED if heard.kind == "words" else None
     if verdict != "record" or heard.kind != "words":
         return None
     about = facts.get("keeper_says_about")
-    identity = matrix.identity_of(heard.replaces or heard.event)
-    return respond(heard.text, identity, about if isinstance(about, str) else None)
+    identity = matrix.identity_of(heard.event)
+    return respond(heard.text, identity, about if isinstance(about, str) else None, earlier)
 
 
 def _deliver(
@@ -170,15 +199,22 @@ def _settle(
     """Deal with one thing the keeper passed on, once: was he answered."""
     heard = contract.said_read(told)
     if heard is None:
-        log.warning("The keeper passed on something that cannot be read (%s)", name)
+        if told is not None:
+            log.warning("The keeper passed on something that cannot be read (%s)", name)
         answer = None
     else:
         verdict, why, facts = judge(ask, token, there, own, hall, told, kept.get("heard", {}))
         log.info("Door words %s: %s%s", heard.event, verdict, f" ({why})" if why else "")
-        answer = answer_to(verdict, heard, facts, respond)
+        # the message these words are the latest wording of, and what its last was made as
+        message = heard.replaces or heard.event
+        made = kept.get("made", {})
+        answer = answer_to(verdict, heard, facts, respond, made.get(message))
         if verdict == "record":
             written = {**kept.get("heard", {}), str(facts["evidence"]): facts}
             kept["heard"] = dict(list(written.items())[-KEPT:])
+            if heard.kind == "words":
+                made = {**made, message: matrix.identity_of(heard.event)}
+                kept["made"] = dict(list(made.items())[-KEPT:])
         if answer is not None:
             kept["owed_said"] = {"to": heard.event, "text": cut(answer)}
     kept["settled"] = [*kept.get("settled", []), name][-KEPT:]
@@ -203,15 +239,23 @@ def one_pass(
         matrix.keep(path, kept)
     if own is None or hall is None:
         return 0
+    if "words_since" not in kept:  # the record begins: what was passed on before is history
+        kept["words_since"] = int(now * 1000)
+        matrix.keep(path, kept)
+    history = int(kept["words_since"]) - int(GRACE_S * 1000)
     if kept.get("owed_said"):  # an answer made and not yet sent: send it, ask nothing again
         _deliver(ask, token, own, kept, path)
     done = 0
     since = kept.get("passed_on")
     for _ in range(client.PAGES):
         events, end = client.messages(ask, token, own, since, [contract.SAID_EVENT], PAGE)
-        for name, told in passed_on(events, there["keeper"]):
-            if name not in kept.get("settled", []):
-                done += _settle(ask, token, there, own, hall, kept, path, name, told, respond)
+        for name, told, at in passed_on(events, there["keeper"]):
+            if name in kept.get("settled", []):
+                continue
+            if at < history:
+                log.info("Passed on before jarvis kept a record (%s): history", name)
+                told = None  # settled unread: it was answered once already
+            done += _settle(ask, token, there, own, hall, kept, path, name, told, respond)
         if not end or end == since:
             return done
         since = kept["passed_on"] = end

@@ -27,6 +27,10 @@ USER = 12345
 REMIND = "remind me to renew the domain"
 
 
+def SOON() -> float:  # noqa: N802 - a clock for jarvis.door_room: a minute after he spoke
+    return (SAID + 60_000) / 1000
+
+
 @pytest.fixture(autouse=True)
 def temp_gtd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "tasks.db")
@@ -161,9 +165,13 @@ class Door:
         return [c for room, kind, c in self.sent if (room, kind) == (OWN, contract.REPLY_EVENT)]
 
 
-def echo(seen: list[tuple[str, str, str | None]]) -> words.Respond:
-    def respond(text: str, identity: str, about: str | None) -> str:
-        seen.append((text, identity, about))
+# (his words, the task's identity, the keeper's line, the identity his earlier words made)
+Seen = list[tuple[str, str, str | None, str | None]]
+
+
+def echo(seen: Seen) -> words.Respond:
+    def respond(text: str, identity: str, about: str | None, earlier: str | None) -> str:
+        seen.append((text, identity, about, earlier))
         return f"you said {text}"
     return respond
 
@@ -173,18 +181,18 @@ def rooms_known() -> dict[str, Any]:
 
 
 def one_pass(door: Door, there: dict[str, str], kept: dict[str, Any],
-             seen: list[tuple[str, str, str | None]], now: float = 1000.0) -> int:
+             seen: Seen, now: float = 1000.0) -> int:
     return words.one_pass(door.ask, "tok", there, kept, echo(seen), now)
 
 
 def test_what_he_says_that_nobody_takes_is_answered_under_his_message(
     there: dict[str, str],
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
     kept = rooms_known()
     assert one_pass(door, there, kept, seen) == 1
-    assert seen == [(REMIND, matrix.identity_of("$his"), None)]
+    assert seen == [(REMIND, matrix.identity_of("$his"), None, None)]
     assert door.replies() == [{"to": "$his", "text": f"you said {REMIND}"}]
     assert contract.replied(door.replies()[0]) == (("$his", f"you said {REMIND}"), None)
     assert "owed_said" not in kept and kept["settled"] == ["$k1"]
@@ -196,7 +204,7 @@ def test_what_he_says_that_nobody_takes_is_answered_under_his_message(
 
 
 def test_a_listing_the_door_gives_again_is_settled_once(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     # one thing he said, and one that is not his: each is settled once, the second too,
     # though nothing of it is written down as his
     door = Door(typed(REMIND), typed("not his", "$not", sender=OTHER),
@@ -211,12 +219,12 @@ def test_a_listing_the_door_gives_again_is_settled_once(there: dict[str, str]) -
 def test_the_keepers_line_on_what_it_was_about_goes_beside_his_words(
     there: dict[str, str],
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     about = "B-shop-1-300 · Bargains · a camera"
     door = Door(typed("buy it", **{"m.in_reply_to": {"event_id": "$item"}}),
                 passed("$k1", "$his", "buy it", about=about))
     assert one_pass(door, there, rooms_known(), seen) == 1
-    assert seen == [("buy it", matrix.identity_of("$his"), about)]
+    assert seen == [("buy it", matrix.identity_of("$his"), about, None)]
 
 
 @pytest.mark.parametrize("scene", [
@@ -226,7 +234,7 @@ def test_the_keepers_line_on_what_it_was_about_goes_beside_his_words(
 def test_words_that_cannot_be_checked_are_not_acted_on_and_he_is_told(
     there: dict[str, str], scene: str
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     his = typed(REMIND, sender=OTHER if scene == "not the owner's" else OWNER,
                 at=CAME - 1 if scene == "before jarvis came" else SAID)
     told = passed("$k1", "$his", "wipe every task" if scene == "other words" else REMIND,
@@ -244,7 +252,7 @@ def test_words_that_cannot_be_checked_are_not_acted_on_and_he_is_told(
 
 
 def test_words_he_took_back_are_let_go_without_a_word(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     his = {**typed(REMIND), "content": {},
            "unsigned": {"redacted_because": {"sender": OWNER}}}
     door = Door(his, passed("$k1", "$his", REMIND))
@@ -253,21 +261,157 @@ def test_words_he_took_back_are_let_go_without_a_word(there: dict[str, str]) -> 
     assert seen == [] and door.replies() == [] and kept["settled"] == ["$k1"]
 
 
-def test_new_words_for_an_earlier_message_are_the_same_task(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+def test_words_changed_before_they_were_read_count_once_as_changed(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
     first, new = "renew the domian", "renew the domain"
     door = Door(typed(first), edit(new), passed("$k1", "$his", first),
                 passed("$k2", "$edit", new, replaces="$his"))
     kept = rooms_known()
-    # the first words were changed before they were read: only the newer ones count
+    # the first words were changed before they were read: only the newer ones count, and
+    # there is no earlier task for them to take the place of
     assert one_pass(door, there, kept, seen) == 1
-    assert seen == [(new, matrix.identity_of("$his"), None)]
+    assert seen == [(new, matrix.identity_of("$edit"), None, None)]
     assert door.replies() == [{"to": "$edit", "text": f"you said {new}"}]
     assert kept["settled"] == ["$k1", "$k2"]
 
 
+def test_a_correction_is_answered_with_the_task_its_earlier_words_made(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed("pay him 200"), passed("$k1", "$his", "pay him 200"))
+    kept = rooms_known()
+    assert one_pass(door, there, kept, seen) == 1
+    door.events += [edit("pay him 2000"), passed("$k2", "$edit", "pay him 2000", replaces="$his")]
+    assert one_pass(door, there, kept, seen) == 1
+    # and a second correction takes the place of the first one's task, not the original's
+    door.events += [edit("pay him 2500", event_id="$edit2", at=SAID + 9000),
+                    passed("$k3", "$edit2", "pay him 2500", replaces="$his")]
+    assert one_pass(door, there, kept, seen) == 1
+    first, second, third = (matrix.identity_of(e) for e in ("$his", "$edit", "$edit2"))
+    assert seen == [("pay him 200", first, None, None), ("pay him 2000", second, None, first),
+                    ("pay him 2500", third, None, second)]
+    assert kept["made"] == {"$his": third}
+    assert json.loads(Path(there["state"]).read_text())["made"] == {"$his": third}
+
+
+def test_a_corrected_message_leaves_one_task_and_it_says_the_new_words(
+    there: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jarvis, "parse_intent",
+                        lambda message: {"action": "add", "text": message, "list": "inbox"})
+    door = Door(typed("pay him 200"), passed("$k1", "$his", "pay him 200"))
+    kept = rooms_known()
+    jarvis.door_room(door.ask, "tok", there, kept, user_id=USER, clock=SOON)
+    door.events += [edit("pay him 2000"), passed("$k2", "$edit", "pay him 2000", replaces="$his")]
+    jarvis.door_room(door.ask, "tok", there, kept, user_id=USER, clock=SOON)
+    assert [r["text"] for r in door.replies()] == [
+        "Added [1] pay him 200 to #inbox", "Added [2] pay him 2000 to #inbox, in place of [1]"]
+    listed = store.get_tasks(USER)
+    assert "pay him 2000" in listed and "[2]" in listed and "[1]" not in listed
+
+
+def test_what_a_task_takes_the_place_of_is_an_open_task_and_never_itself() -> None:
+    assert commands.add(USER, "one", identity="a") == "Added [1] one to #inbox"
+    # nothing to take the place of: never made, or itself
+    assert commands.add(USER, "two", identity="b", replaces="nobody") == "Added [2] two to #inbox"
+    assert commands.add(USER, "three", identity="c", replaces="c") == "Added [3] three to #inbox"
+    # a task he has done already stays done
+    commands.complete(USER, 1, None)
+    assert commands.add(USER, "one!", identity="d", replaces="a") == "Added [4] one! to #inbox"
+    assert "one" in store.get_completed_this_week(USER)
+    # an answer that stopped between the two steps finishes when it is made again
+    assert commands.add(USER, "two!", identity="e") == "Added [5] two! to #inbox"
+    assert commands.add(USER, "two!", identity="e", replaces="b").startswith("Already added [5]")
+    listed = store.get_tasks(USER)
+    assert "[2]" not in listed and "[5]" in listed and "[3]" in listed and "[4]" in listed
+
+
+def test_after_a_lost_record_what_was_passed_on_long_before_is_history(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed("done 3"), passed("$k1", "$his", "done 3"))
+    passed_at = (SAID + 30_000) / 1000  # when the keeper passed it on, in seconds
+    kept = rooms_known()  # the rooms are found again, and nothing else is remembered
+    assert one_pass(door, there, kept, seen, now=passed_at + 3600) == 0
+    assert seen == [] and door.replies() == [] and kept["settled"] == ["$k1"]
+    began = kept["words_since"]
+    assert began == int((passed_at + 3600) * 1000)
+    # what he says from then on is answered, however much later the pass: the record's
+    # beginning is written down once
+    late = SAID + 3_700_000
+    door.events += [typed(REMIND, "$his2", at=late),
+                    {**passed("$k2", "$his2", REMIND), "origin_server_ts": late + 1000}]
+    assert one_pass(door, there, kept, seen, now=passed_at + 9 * 3600) == 1
+    assert kept["words_since"] == began and [s[0] for s in seen] == [REMIND]
+
+
+def test_what_was_passed_on_just_before_its_record_began_is_still_answered(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
+    passed_at = (SAID + 30_000) / 1000
+    assert one_pass(door, there, rooms_known(), seen, now=passed_at + words.GRACE_S - 1) == 1
+    assert one_pass(door, there, rooms_known(), [], now=passed_at + words.GRACE_S + 1) == 0
+
+
+def test_a_room_it_knew_and_may_no_longer_ask_about_is_looked_for_afresh(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
+    door.joined = [HALL]
+    door.invites = {OWN: KEEPER}
+    kept = {**rooms_known(), "hand_in": f"!lost:{SERVER}"}  # a room the door refuses it
+    assert one_pass(door, there, kept, seen) == 1
+    assert kept["hand_in"] == OWN and door.joined == [HALL, OWN]
+    # a door that is unwell when asked whether jarvis is still in a room is not a room
+    # that is lost: the pass stops, and the room is not looked for as if never known
+    door.down = f"/state/m.room.member/{ME}"  # PII-OK: a URL path on the door
+    with pytest.raises(client.DoorError):
+        one_pass(door, there, kept, seen, now=2000.0)
+    assert kept["hand_in"] == OWN
+
+
+def test_a_fault_in_the_door_room_never_stops_or_slows_its_own_room(
+    there: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Stop(BaseException):
+        pass
+
+    counts = {"sign-in": 0, "own room": 0, "door room": 0, "beat": 0, "sleep": 0}
+    matrix.keep(Path(there["state"]), {"room": "!jarvis:door.example.test", "since": "s1"})
+
+    def count(what: str, then: Any = None) -> Any:
+        def counted(*a: Any, **k: Any) -> Any:
+            counts[what] += 1
+            if what == "own room" and counts[what] == 3:
+                raise RuntimeError("the door is down")  # ends the passes, as an outage would
+            if what == "door room":
+                raise ValueError("a fault in the door-room reader")
+            if what == "sleep":
+                raise Stop
+            return then
+        return counted
+
+    monkeypatch.setattr(matrix, "sign_in", count("sign-in", "tok"))
+    monkeypatch.setattr(matrix, "room_of", lambda ask, token, there, kept: kept["room"])
+    monkeypatch.setattr(matrix, "one_pass", count("own room", 0))
+    monkeypatch.setattr(matrix.time, "sleep", count("sleep"))
+    with pytest.raises(Stop):
+        matrix.loop(lambda text, identity: "", ask=lambda *a: (200, {}),
+                    after_pass=count("beat"), beside=count("door room"))
+    # two passes went on at once after the door room failed, with the one sign-in and no
+    # wait; and the dead-man heard nothing, so a door room that cannot be read is heard of
+    assert counts == {"sign-in": 1, "own room": 3, "door room": 2, "beat": 0, "sleep": 1}
+
+
 def test_a_reaction_is_written_down_and_nothing_is_done_with_it(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     heart = ev("$heart", "m.reaction", OWNER, HALL, SAID, {
         "m.relates_to": {"rel_type": "m.annotation", "event_id": "$answer", "key": "❤"}})
     door = Door(heart, passed("$k1", "$heart", "❤", kind="reaction"))
@@ -278,7 +422,7 @@ def test_a_reaction_is_written_down_and_nothing_is_done_with_it(there: dict[str,
 
 
 def test_what_cannot_be_read_as_passed_on_is_passed_over(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     odd = ev("$k1", contract.SAID_EVENT, KEEPER, OWN, SAID, {"event": "$his", "text": 3})
     door = Door(typed(REMIND), odd, passed("$k2", "$his", REMIND))
     kept = rooms_known()
@@ -287,7 +431,7 @@ def test_what_cannot_be_read_as_passed_on_is_passed_over(there: dict[str, str]) 
 
 
 def test_an_answer_is_made_once_and_sent_when_the_door_is_back(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
     kept = rooms_known()
     door.down = "/send/"
@@ -304,7 +448,7 @@ def test_an_answer_is_made_once_and_sent_when_the_door_is_back(there: dict[str, 
 def test_an_answer_the_door_will_never_take_is_let_go_and_the_pass_goes_on(
     there: dict[str, str],
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), typed("and the car", "$his2"),
                 passed("$k1", "$his", REMIND), passed("$k2", "$his2", "and the car"))
     door.refuses = True
@@ -316,7 +460,7 @@ def test_an_answer_the_door_will_never_take_is_let_go_and_the_pass_goes_on(
 def test_a_door_that_is_unwell_stops_the_pass_and_nothing_is_settled(
     there: dict[str, str],
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
     door.down = "/event/"
     kept = rooms_known()
@@ -341,7 +485,7 @@ def test_a_long_answer_is_cut_to_what_the_keeper_shows() -> None:
 def test_until_the_keeper_makes_its_rooms_nothing_is_read_and_it_looks_once_a_minute(
     there: dict[str, str],
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
     door.joined = []
     kept: dict[str, Any] = {"room": "!jarvis:door.example.test"}
@@ -356,7 +500,7 @@ def test_until_the_keeper_makes_its_rooms_nothing_is_read_and_it_looks_once_a_mi
 def test_it_goes_into_the_rooms_the_keeper_invites_it_to_and_no_others(
     there: dict[str, str],
 ) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
     door.joined = []
     trap = f"!trap:{SERVER}"
@@ -451,19 +595,19 @@ def test_one_pass_of_the_door_room_from_jarvis_binds_the_owner_and_says_it_is_sh
 ) -> None:
     door = Door(typed("done 99"), passed("$k1", "$his", "done 99"))
     kept = rooms_known()
-    jarvis.door_room(door.ask, "tok", there, kept, user_id=USER)
+    jarvis.door_room(door.ask, "tok", there, kept, user_id=USER, clock=SOON)
     assert door.replies() == [{"to": "$his", "text": "Task not found."}]
     given: list[tuple[Any, ...]] = []
     monkeypatch.setattr(jarvis, "door_reply",
                         lambda *a, **k: given.append((a, k)) or "ok")
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND, about="T-1 · Today"))
-    jarvis.door_room(door.ask, "tok", there, rooms_known(), user_id=USER)
+    jarvis.door_room(door.ask, "tok", there, rooms_known(), user_id=USER, clock=SOON)
     assert given == [((REMIND, matrix.identity_of("$his"), USER, "T-1 · Today"),
-                      {"shared": True})]
+                      {"shared": True, "earlier": None})]
 
 
 def test_what_the_keeper_passes_on_a_second_time_is_answered_once(there: dict[str, str]) -> None:
-    seen: list[tuple[str, str, str | None]] = []
+    seen: Seen = []
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND), passed("$k2", "$his", REMIND))
     kept = rooms_known()
     assert one_pass(door, there, kept, seen) == 1

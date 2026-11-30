@@ -38,9 +38,14 @@ def add(
     is_today: bool = False,
     *,
     identity: str | None = None,
+    replaces: str | None = None,
     origin: str = "human",
     valid_time: str | None = None,
 ) -> str:
+    """Add a task. ``identity``, when the transport names one, makes the add happen once.
+    ``replaces`` is the identity of the task an earlier wording of the same message made
+    (reach/words.py): once the new task is there, that one, if it is still open, is
+    closed as superseded by it, so a corrected message leaves one task and not two."""
     if list_name not in VALID_LISTS:
         return f"Invalid list '{list_name}'. Use one of: {', '.join(VALID_LISTS)}"
     parsed = store.parse_due_date(due_date)
@@ -55,6 +60,7 @@ def add(
                 "SELECT id, text FROM tasks WHERE identity = ?", (identity,)
             ).fetchone()
         if there is not None:
+            _supersede(replaces, identity)  # in case an earlier answer stopped before it
             return f"Already added [{there['id']}] {there['text']}"
     event = ev.asserted(
         ident,
@@ -73,7 +79,24 @@ def add(
         row = conn.execute("SELECT id FROM tasks WHERE identity = ?", (ident,)).fetchone()
     rid = row["id"] if row else "?"
     due_info = f" (due {parsed})" if parsed else ""
-    return f"Added [{rid}] {text} to #{list_name}{due_info}"
+    was = _supersede(replaces, ident)
+    in_place = f", in place of [{was}]" if was is not None else ""
+    return f"Added [{rid}] {text} to #{list_name}{due_info}{in_place}"
+
+
+def _supersede(old: str | None, new: str) -> int | None:
+    """Close the open task ``old`` as superseded by ``new``: its number, or None when
+    there is no such open task (never made, done already, or deleted by him)."""
+    if old is None or old == new:
+        return None
+    with store.get_db() as conn:
+        row = conn.execute(
+            "SELECT id FROM tasks WHERE identity = ? AND completed_at IS NULL", (old,)
+        ).fetchone()
+        if row is None:
+            return None
+        _emit(conn, ev.superseded(old, new))
+        return int(row["id"])
 
 
 def complete(user_id: int, task_id: int | None = None, text_match: str | None = None) -> str:

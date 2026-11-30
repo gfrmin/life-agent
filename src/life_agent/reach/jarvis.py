@@ -194,7 +194,7 @@ def parse_intent(message: str) -> dict[str, Any]:
 
 def handle_action(
     parsed: dict[str, Any], user_id: int, identity: str | None = None, *,
-    about: str | None = None, shared: bool = False,
+    about: str | None = None, shared: bool = False, earlier: str | None = None,
 ) -> str:
     """Route a parsed intent to the event-sourced GTD; return the human reply.
 
@@ -204,7 +204,9 @@ def handle_action(
     answered twice adds one task (reach/matrix.py). ``about`` is the door keeper's line on
     what he said it about (another agent's item): it is filed beside a new task's text,
     and changes nothing else. ``shared`` is the door room, which other agents read: a
-    question about his documents is not answered there (reach/words.py).
+    question about his documents is not answered there (reach/words.py). ``earlier`` is
+    the identity of the task his earlier wording of the same message made: a task made
+    from the new wording takes its place.
     """
     action = parsed.get("action", "chat")
 
@@ -214,7 +216,8 @@ def handle_action(
             return "I didn't catch what to add. Could you say that again?"
         text = f"{text} ({about})" if about else text
         return commands.add(
-            user_id, text, parsed.get("list", "inbox"), parsed.get("due_date"), identity=identity
+            user_id, text, parsed.get("list", "inbox"), parsed.get("due_date"),
+            identity=identity, replaces=earlier,
         )
 
     if action == "complete":
@@ -330,6 +333,7 @@ _ONE_AT_A_TIME = threading.Lock()
 def respond(
     text: str, user_id: int, typing: Callable[[], None] = lambda: None,
     identity: str | None = None, *, about: str | None = None, shared: bool = False,
+    earlier: str | None = None,
 ) -> str:
     """The reply to one message of the owner's, whichever transport carried it. The model
     is asked about his words alone: `about` (the door keeper's line) never reaches it.
@@ -351,11 +355,14 @@ def respond(
         typing()
         parsed = parse_intent(text)
         log.info("Parsed: %s", parsed.get("action", "unknown"))
-        return handle_action(parsed, user_id, identity, about=about, shared=shared)
+        return handle_action(
+            parsed, user_id, identity, about=about, shared=shared, earlier=earlier
+        )
 
 
 def door_reply(
-    text: str, identity: str, user_id: int, about: str | None = None, shared: bool = False
+    text: str, identity: str, user_id: int, about: str | None = None, shared: bool = False,
+    earlier: str | None = None,
 ) -> str:
     """`respond` for the door's room: a fault is said in the room, and the room goes on.
 
@@ -364,7 +371,9 @@ def door_reply(
     jarvis, and a refusal that lasts would stop it again on every restart, a deaf room.
     A stop is not a fault: SIGTERM's handler exits 0, and that goes on up."""
     try:
-        return respond(text, user_id, identity=identity, about=about, shared=shared)
+        return respond(
+            text, user_id, identity=identity, about=about, shared=shared, earlier=earlier
+        )
     except SystemExit as stop:
         if stop.code in (None, 0):
             raise
@@ -376,14 +385,15 @@ def door_reply(
 
 
 def door_room(
-    ask: matrix.Ask, token: str, there: Mapping[str, str], kept: dict[str, Any], *, user_id: int
+    ask: matrix.Ask, token: str, there: Mapping[str, str], kept: dict[str, Any], *,
+    user_id: int, clock: Callable[[], float] = time.time,
 ) -> None:
     """One pass over what he said in the door room that the keeper passed on to jarvis
     (reach/words.py), answered as `door_reply` answers, for a room other agents read."""
-    def said(text: str, identity: str, about: str | None) -> str:
-        return door_reply(text, identity, user_id, about, shared=True)
+    def said(text: str, identity: str, about: str | None, earlier: str | None) -> str:
+        return door_reply(text, identity, user_id, about, shared=True, earlier=earlier)
 
-    words.one_pass(ask, token, there, kept, said, time.time())
+    words.one_pass(ask, token, there, kept, said, clock())
 
 
 def poll_loop() -> None:

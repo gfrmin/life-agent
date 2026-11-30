@@ -315,9 +315,10 @@ def loop(respond: Respond, ask: Ask | None = None, *, forever: bool = True,
     """Sign in, find or make the room, and answer what the owner says there, for as long
     as the process runs. A door that is down is waited for; it never stops Telegram.
     `beside` runs after each pass with the same sign-in and the same kept file: what he
-    said in the door room (reach/words.py). `after_pass` runs after each pass that read
-    both (jarvis's dead-man beat), and not while the door is down, so a door jarvis cannot
-    hear is heard of."""
+    said in the door room (reach/words.py). A fault there is said in the log and never
+    stops or slows jarvis's own room: the next pass tries it again. `after_pass` runs
+    after each pass that read both (jarvis's dead-man beat), and not while the door is
+    down or the door room could not be read, so a door jarvis cannot hear is heard of."""
     there = configured()
     if there is None:
         log.info("No door configured for jarvis: the door is not read")
@@ -335,8 +336,12 @@ def loop(respond: Respond, ask: Ask | None = None, *, forever: bool = True,
             log.info("Reading the door room %s", room)
             while True:
                 one_pass(ask, token, there, kept, respond)
-                beside(ask, token, there, kept)
-                after_pass()
+                try:
+                    beside(ask, token, there, kept)
+                except Exception:
+                    log.exception("The door room was not read this pass; its own room goes on")
+                else:
+                    after_pass()
                 if not forever:
                     return
         except Exception:
