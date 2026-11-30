@@ -95,7 +95,7 @@ def item(digest: str, day: date, letters: str = "T-") -> dict[str, Any]:
         "id": f"{letters}{day.isoformat()}",
         "kind": "report",
         "about": f"your list for {day.isoformat()}",
-        "why": "the morning digest: answer it in the Jarvis room (done N, later N)",
+        "why": "the morning digest: reply here or in the Jarvis room (done N, later N)",
         "text": clean(digest),
     }
 
