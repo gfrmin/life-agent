@@ -6,7 +6,9 @@ the intent to ``life_agent.tasks`` (the event-sourced commands + read-model), an
 reply back over the transport that carried the message. "Jarvis" is the persona/voice; the
 GTD lives in the brain. Run as the systemd service: ``python -m life_agent.reach.jarvis``.
 
-Where it listens: the door's Jarvis room (``reach/matrix.py``). Telegram is read too only
+Where it listens: the door's Jarvis room (``reach/matrix.py``), and the door room itself
+for what he says there that is no other agent's work (``reach/words.py``: jarvis is the
+door's fallback, so what nobody takes lands in his tasks). Telegram is read too only
 while the deploying box switches it on (``TELEGRAM_REACH=on``, reach/telegram.py): the
 owner moved his agents to the door (gfrmin/ops#274, win B3). A box with neither has
 nowhere to listen, and jarvis says so and stops.
@@ -23,14 +25,14 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from life_agent.core import ask_client, secret
-from life_agent.reach import matrix, telegram
+from life_agent.reach import matrix, telegram, words
 from life_agent.tasks import commands, store
 
 logging.basicConfig(
@@ -101,6 +103,10 @@ LAST_DECISION_ID: str | None = None
 # The one-bit verdict vocabulary (reaction-loop economics: g/b, never prose).
 _VERDICTS = {"g": "good", "good": "good", "👍": "good",
              "b": "bad", "bad": "bad", "👎": "bad"}
+
+# In the door room other agents read what is said: an answer from his documents is not
+# shown there.
+NOT_HERE = "Ask me that in the Jarvis room: answers from your documents are not shown here."
 
 
 def verdict_valence(text: str) -> str | None:
@@ -186,13 +192,21 @@ def parse_intent(message: str) -> dict[str, Any]:
     return parsed
 
 
-def handle_action(parsed: dict[str, Any], user_id: int, identity: str | None = None) -> str:
+def handle_action(
+    parsed: dict[str, Any], user_id: int, identity: str | None = None, *,
+    about: str | None = None, shared: bool = False, earlier: Sequence[str] = (),
+) -> str:
     """Route a parsed intent to the event-sourced GTD; return the human reply.
 
     Writes go through ``tasks.commands`` (which append events + fold the read-model); reads
     go through ``tasks.store`` (the projection). Returns the reply string verbatim.
     ``identity``, when the transport gives one, is the task an "add" makes: a message
-    answered twice adds one task (reach/matrix.py).
+    answered twice adds one task (reach/matrix.py). ``about`` is the door keeper's line on
+    what he said it about (another agent's item): it is filed beside a new task's text,
+    and changes nothing else. ``shared`` is the door room, which other agents read: a
+    question about his documents is not answered there (reach/words.py). ``earlier`` is
+    what his earlier wordings of the same message were answered under: a task made from
+    the new wording takes the place of the task they made.
     """
     action = parsed.get("action", "chat")
 
@@ -200,8 +214,10 @@ def handle_action(parsed: dict[str, Any], user_id: int, identity: str | None = N
         text = parsed.get("text", "").strip()
         if not text:
             return "I didn't catch what to add. Could you say that again?"
+        text = f"{text} ({about})" if about else text
         return commands.add(
-            user_id, text, parsed.get("list", "inbox"), parsed.get("due_date"), identity=identity
+            user_id, text, parsed.get("list", "inbox"), parsed.get("due_date"),
+            identity=identity, replaces=earlier,
         )
 
     if action == "complete":
@@ -264,6 +280,8 @@ def handle_action(parsed: dict[str, Any], user_id: int, identity: str | None = N
         # life is *know*, whatever transport carried it): the executor read-path answers
         # with citations; the returned decision_id is what the next bare g/b binds to.
         global LAST_DECISION_ID
+        if shared:
+            return NOT_HERE
         q = str(parsed.get("question") or "").strip()
         if not q:
             return "What would you like to know?"
@@ -314,29 +332,38 @@ _ONE_AT_A_TIME = threading.Lock()
 
 def respond(
     text: str, user_id: int, typing: Callable[[], None] = lambda: None,
-    identity: str | None = None,
+    identity: str | None = None, *, about: str | None = None, shared: bool = False,
+    earlier: Sequence[str] = (),
 ) -> str:
-    """The reply to one message of the owner's, whichever transport carried it."""
+    """The reply to one message of the owner's, whichever transport carried it. The model
+    is asked about his words alone: `about` (the door keeper's line) never reaches it.
+    In the door room (`shared`) a bare verdict grades nothing: the answer it would grade
+    was given somewhere else."""
     global LAST_DECISION_ID
     with _ONE_AT_A_TIME:
         # A bare one-bit verdict binds to the last know-mode answer without a model
         # round-trip (deterministic, reaction-loop economics). With no pending answer it
         # falls through to the ordinary NLU.
         valence = verdict_valence(text)
-        if valence and LAST_DECISION_ID:
+        if valence and LAST_DECISION_ID and not shared:
             answer = ask_client.react(LAST_DECISION_ID, valence)
             LAST_DECISION_ID = None
             return answer
         quick = quick_command(text)
         if quick:  # a task by its number: no model is asked
-            return handle_action(quick, user_id, identity)
+            return handle_action(quick, user_id, identity, about=about, shared=shared)
         typing()
         parsed = parse_intent(text)
         log.info("Parsed: %s", parsed.get("action", "unknown"))
-        return handle_action(parsed, user_id, identity)
+        return handle_action(
+            parsed, user_id, identity, about=about, shared=shared, earlier=earlier
+        )
 
 
-def door_reply(text: str, identity: str, user_id: int) -> str:
+def door_reply(
+    text: str, identity: str, user_id: int, about: str | None = None, shared: bool = False,
+    earlier: Sequence[str] = (),
+) -> str:
     """`respond` for the door's room: a fault is said in the room, and the room goes on.
 
     A fault raised as SystemExit is a fault too (core.llm turns a refusal of the model's
@@ -344,7 +371,9 @@ def door_reply(text: str, identity: str, user_id: int) -> str:
     jarvis, and a refusal that lasts would stop it again on every restart, a deaf room.
     A stop is not a fault: SIGTERM's handler exits 0, and that goes on up."""
     try:
-        return respond(text, user_id, identity=identity)
+        return respond(
+            text, user_id, identity=identity, about=about, shared=shared, earlier=earlier
+        )
     except SystemExit as stop:
         if stop.code in (None, 0):
             raise
@@ -353,6 +382,18 @@ def door_reply(text: str, identity: str, user_id: int) -> str:
     except Exception:
         log.exception("Error processing a door message")
         return "Something went wrong. Try again?"
+
+
+def door_room(
+    ask: matrix.Ask, token: str, there: Mapping[str, str], kept: dict[str, Any], *,
+    user_id: int, clock: Callable[[], float] = time.time,
+) -> None:
+    """One pass over what he said in the door room that the keeper passed on to jarvis
+    (reach/words.py), answered as `door_reply` answers, for a room other agents read."""
+    def said(text: str, identity: str, about: str | None, earlier: tuple[str, ...]) -> str:
+        return door_reply(text, identity, user_id, about, shared=True, earlier=earlier)
+
+    words.one_pass(ask, token, there, kept, said, clock())
 
 
 def poll_loop() -> None:
@@ -402,13 +443,15 @@ def main() -> None:
     store.init_db()
     user_id = _user_id()
     answer = functools.partial(door_reply, user_id=user_id)
+    beside = functools.partial(door_room, user_id=user_id)
     if not on_telegram:
         # the door alone, in the foreground: its passes are what the dead-man hears
-        matrix.loop(answer, after_pass=_heartbeat)
+        matrix.loop(answer, after_pass=_heartbeat, beside=beside)
         return
     if at_door:
         # the door's room beside Telegram, in the same process: one store, one lock
-        threading.Thread(target=matrix.loop, args=(answer,), name="door", daemon=True).start()
+        threading.Thread(target=matrix.loop, args=(answer,), kwargs={"beside": beside},
+                         name="door", daemon=True).start()
     poll_loop()
 
 

@@ -13,6 +13,7 @@ re-derivation dedups (``store.apply`` is an ``INSERT OR IGNORE`` on identity).
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 from life_agent.core.config import TASKS_LEDGER
@@ -38,9 +39,17 @@ def add(
     is_today: bool = False,
     *,
     identity: str | None = None,
+    replaces: Sequence[str] = (),
     origin: str = "human",
     valid_time: str | None = None,
 ) -> str:
+    """Add a task. ``identity``, when the transport names one, makes the add happen once.
+    ``replaces`` names what the earlier wordings of the same message were answered under
+    (reach/words.py): whichever of them is still an open task is closed as superseded by
+    the new one, so a corrected message leaves one task and not two. The new task is put
+    where he had put the old one, so a corrected typo does not undo his sorting: in its
+    list, unless the new words name a list; on its date, unless they name a date or a
+    list (naming a list alone clears a date, as ``move`` does); on today's focus."""
     if list_name not in VALID_LISTS:
         return f"Invalid list '{list_name}'. Use one of: {', '.join(VALID_LISTS)}"
     parsed = store.parse_due_date(due_date)
@@ -55,7 +64,12 @@ def add(
                 "SELECT id, text FROM tasks WHERE identity = ?", (identity,)
             ).fetchone()
         if there is not None:
+            _supersede(_open(replaces, identity), identity)  # an earlier answer stopped short
             return f"Already added [{there['id']}] {there['text']}"
+    old = _open(replaces, ident)
+    if old and list_name == "inbox":  # the words name no list: his list, and his date
+        list_name, parsed = str(old[0]["list"]), parsed or old[0]["due_date"]
+    is_today = is_today or any(row["is_today"] for row in old)
     event = ev.asserted(
         ident,
         payload={
@@ -73,7 +87,33 @@ def add(
         row = conn.execute("SELECT id FROM tasks WHERE identity = ?", (ident,)).fetchone()
     rid = row["id"] if row else "?"
     due_info = f" (due {parsed})" if parsed else ""
-    return f"Added [{rid}] {text} to #{list_name}{due_info}"
+    was = ", ".join(f"[{number}]" for number in _supersede(old, ident))
+    in_place = f", in place of {was}" if was else ""
+    return f"Added [{rid}] {text} to #{list_name}{due_info}{in_place}"
+
+
+def _open(identities: Sequence[str], new: str) -> list[sqlite3.Row]:
+    """The open tasks among these identities, in their order: never the new task itself,
+    and not one that was never made, is done already, or was deleted by him."""
+    with store.get_db() as conn:
+        rows = (
+            conn.execute(
+                "SELECT id, identity, list, due_date, is_today FROM tasks "
+                "WHERE identity = ? AND completed_at IS NULL",
+                (identity,),
+            ).fetchone()
+            for identity in dict.fromkeys(identities)
+            if identity != new
+        )
+        return [row for row in rows if row is not None]
+
+
+def _supersede(old: list[sqlite3.Row], new: str) -> list[int]:
+    """Close each of these open tasks as superseded by ``new``: their numbers."""
+    with store.get_db() as conn:
+        for row in old:
+            _emit(conn, ev.superseded(str(row["identity"]), new))
+    return [int(row["id"]) for row in old]
 
 
 def complete(user_id: int, task_id: int | None = None, text_match: str | None = None) -> str:

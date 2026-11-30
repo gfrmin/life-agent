@@ -71,7 +71,9 @@ packages = ["src/pkm", "src/life_agent"]
 line-length = 100
 # r51b 2e: ATM-Bench's evaluator is vendored byte-for-byte at a pinned sha (its SOURCE names the
 # one edit per file); upstream style is not ours to lint.
-extend-exclude = ["scripts/atm_bench/vendored", "archive"]
+# reach/keeper is gfrmin/door's contract and client, copied: tests/test_keeper_copy.py holds
+# each file to that repo's record of it, so it is laid out, and linted, as it is there.
+extend-exclude = ["scripts/atm_bench/vendored", "archive", "src/life_agent/reach/keeper"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF"]
@@ -140,4 +142,11 @@ markers = [
 [[tool.mypy.overrides]]
 # r51b 2e: followed imports into the vendored ATM-Bench evaluator are not checked (pinned upstream code).
 module = ["atm_bench.vendored.*"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+# gfrmin/door's contract and client, copied (tests/test_keeper_copy.py): typed as that repo
+# types them, not to this package's strict gate. Named one by one: a concrete name is what
+# takes precedence over the `life_agent.*` override above.
+module = ["life_agent.reach.keeper.contract", "life_agent.reach.keeper.client"]
 ignore_errors = true

@@ -442,6 +442,8 @@ def test_with_telegram_on_jarvis_reads_the_door_beside_it_only_when_the_box_name
             started.append(self.name)
             # a background thread: it never keeps the process up on its own
             assert self.target is matrix.loop
+            beside = self.more.pop("kwargs")["beside"]  # the door room, read beside it
+            assert beside.func is jarvis.door_room and beside.keywords == {"user_id": USER}
             assert self.more == dict(daemon=True)
             assert self.args[0]("done 99", "door-x") == "Task not found."  # the owner's store
 
