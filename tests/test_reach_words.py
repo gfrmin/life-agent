@@ -411,6 +411,7 @@ def test_with_its_record_lost_what_it_answered_before_is_history(
     assert (kept["hand_in"], kept["hall"]) == (OWN, HALL)
     assert kept["words_since"] == SAID + 31_000  # the door's own time of its last answer
     assert seen == [] and door.replies() == [] and kept["settled"] == ["$k1"]
+    assert "answered_to" not in kept  # the one it last answered was met: what follows is new
     # what he says from then on is answered, and the door is asked for its last answer once
     late = SAID + 3_700_000
     door.events += [typed(REMIND, "$his2", at=late),
@@ -431,6 +432,40 @@ def test_what_was_passed_on_after_its_last_answer_is_new_however_long_it_waited(
     days_later = (SAID + 30_000) / 1000 + 5 * 86_400
     assert one_pass(door, there, kept, seen, now=days_later) == 1
     assert kept["words_since"] == SAID - 60_000 and [s[0] for s in seen] == [REMIND]
+    assert "answered_to" not in kept
+
+
+def test_what_waited_behind_the_one_it_last_answered_is_still_answered(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    # two things waited; it answered the first (the door took that answer after the second
+    # had been passed on), stopped, and lost its file
+    door = Door(
+        answered("$r0", "$old", SAID - 60_000),
+        typed(REMIND), typed("and the car", "$his2", at=SAID + 5000),
+        passed("$k1", "$his", REMIND),
+        {**passed("$k2", "$his2", "and the car"), "origin_server_ts": SAID + 40_000},
+        answered("$r1", "$his", SAID + 41_000),
+    )
+    kept: dict[str, Any] = {}
+    assert one_pass(door, there, kept, seen) == 1
+    assert [s[0] for s in seen] == ["and the car"] and kept["settled"] == ["$k1", "$k2"]
+    assert kept["words_since"] == SAID + 41_000 and "answered_to" not in kept
+    assert [r["to"] for r in door.replies()] == ["$his2"]
+
+
+def test_an_answer_of_its_own_that_cannot_be_read_still_says_when(there: dict[str, str]) -> None:
+    seen: Seen = []
+    odd = ev("$r1", contract.REPLY_EVENT, ME, OWN, SAID + 31_000, {"to": 7})
+    door = Door(typed("done 3"), passed("$k1", "$his", "done 3"), odd)
+    kept = rooms_known()
+    assert one_pass(door, there, kept, seen) == 0
+    assert seen == [] and kept["settled"] == ["$k1"] and kept["answered_to"] == "?"
+    late = SAID + 3_700_000
+    door.events += [typed(REMIND, "$his2", at=late),
+                    {**passed("$k2", "$his2", REMIND), "origin_server_ts": late + 1000}]
+    assert one_pass(door, there, kept, seen) == 1 and "answered_to" not in kept
 
 
 def test_only_its_own_answers_say_what_it_has_answered(there: dict[str, str]) -> None:

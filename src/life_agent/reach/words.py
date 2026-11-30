@@ -44,13 +44,17 @@ put that one: "pay him 200", corrected to "2000", leaves one task, and it says 2
 task takes a task's place: a correction that is no task ("done 3") leaves the earlier one.
 
 WHAT IT ANSWERED BEFORE IT KEPT A RECORD IS HISTORY. With no record of reading its hand-in
-room (its first coming in, or a file that was lost), it asks the door when jarvis last
-handed the keeper an answer there, and writes that down (``words_since``, by the door's
-own clock, 0 when it never has). What the keeper passed on up to then is settled unread
-and unanswered: it was dealt with once already, and "done 3" must not be done again.
-What was passed on after it is new, however long it has waited. The door's record of
-jarvis's own answers is what is trusted: no clock of this box's, and nothing it has to
-have seen itself, so a pass that broke as it first came in changes nothing.
+room (its first coming in, or a file that was lost), it asks the door for the last answer
+jarvis handed the keeper there, and writes down which message of his that answered
+(``answered_to``) and when the door took it (``words_since``, the door's own clock; 0
+when it has never answered). The room is then read in its order: everything up to and
+including what the keeper passed on of that message is settled unread and unanswered. It
+was dealt with once already, and "done 3" must not be done again. Everything after it is
+new, however long it has waited, and so is anything the keeper passed on after that answer
+went. The door's record of jarvis's own answers is what is trusted: no clock of this
+box's, and nothing it has to have seen itself, so a pass that broke as it first came in
+changes nothing. What it cannot know: words it acted on whose answer never reached the
+door, just before the file was lost, are acted on again.
 
 Until the keeper has made jarvis its room and let it into the door room, nothing is read
 and nothing is wrong: it looks again once a minute. A room it knew and can no longer ask
@@ -126,10 +130,11 @@ def rooms(
     return own, hall
 
 
-def last_answer(ask: client.Ask, token: str, own: str, me: str) -> int:
-    """When jarvis last handed the keeper an answer in its hand-in room, by the door's
-    clock, in milliseconds; 0 when it never has. Only its own events count. A door that
-    cannot say raises: "could not look" is never "it has answered nothing"."""
+def last_answer(ask: client.Ask, token: str, own: str, me: str) -> tuple[str, int]:
+    """The last answer jarvis handed the keeper in its hand-in room: (the message of his
+    it answered, when the door took it, by the door's clock, in milliseconds); ("", 0)
+    when it never has. Only its own events count. A door that cannot say raises: "could
+    not look" is never "it has answered nothing"."""
     query = urlencode({
         "dir": "b", "limit": str(ANSWERS), "filter": json.dumps({"types": [contract.REPLY_EVENT]}),
     })
@@ -138,16 +143,19 @@ def last_answer(ask: client.Ask, token: str, own: str, me: str) -> int:
     chunk = answer.get("chunk") if status == 200 and isinstance(answer, Mapping) else None
     if not isinstance(chunk, list):
         raise client.DoorError(f"the door did not list jarvis's answers (status {status})", status)
-    return max(
-        (
-            _ms(event.get("origin_server_ts"))
-            for event in chunk
-            if isinstance(event, Mapping)
-            and event.get("type") == contract.REPLY_EVENT
-            and event.get("sender") == me
-        ),
-        default=0,
-    )
+    mine = [
+        event
+        for event in chunk
+        if isinstance(event, Mapping)
+        and event.get("type") == contract.REPLY_EVENT
+        and event.get("sender") == me
+    ]
+    if not mine:
+        return "", 0
+    last = max(mine, key=lambda event: _ms(event.get("origin_server_ts")))
+    answer_read = contract.replied(last.get("content"))[0]
+    # an answer of its own that cannot be read still says when: "?" is no message of his
+    return (answer_read[0] if answer_read else "?"), _ms(last.get("origin_server_ts"))
 
 
 def earlier_wordings(heard: contract.Said, read: Mapping[str, object]) -> tuple[str, ...]:
@@ -289,11 +297,11 @@ def one_pass(
     if own is None or hall is None:
         return 0
     if "words_since" not in kept:
-        # no record of reading this room: what was passed on up to jarvis's last answer in
-        # it was dealt with once already (it has given none when it first comes in)
-        kept["words_since"] = last_answer(ask, token, own, there["me"])
+        # no record of reading this room: what was passed on up to the message jarvis last
+        # answered in it was dealt with once already (none, when it first comes in)
+        answered, went = last_answer(ask, token, own, there["me"])
+        kept.update({"words_since": went} | ({"answered_to": answered} if answered else {}))
         matrix.keep(path, kept)
-    history = int(kept["words_since"])
     if kept.get("owed_said"):  # an answer made and not yet sent: send it, ask nothing again
         _deliver(ask, token, own, kept, path)
     done = 0
@@ -303,9 +311,13 @@ def one_pass(
         for name, told, at in passed_on(events, there["keeper"]):
             if name in kept.get("settled", []):
                 continue
-            if history and at <= history:
-                log.info("Passed on before jarvis's last answer (%s): history", name)
-                told = None  # settled unread: it was answered once already
+            if "answered_to" in kept and at > int(kept["words_since"]):
+                del kept["answered_to"]  # passed on after its last answer went: new from here
+            if "answered_to" in kept:
+                log.info("Passed on up to what jarvis last answered (%s): history", name)
+                if isinstance(told, Mapping) and told.get("event") == kept["answered_to"]:
+                    del kept["answered_to"]  # the one it last answered: what follows is new
+                told = None  # settled unread: it was dealt with once already
             done += _settle(ask, token, there, own, hall, kept, path, name, told, respond)
         if not end or end == since:
             return done
