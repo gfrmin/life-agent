@@ -36,14 +36,20 @@ what it has written down of his words are kept in jarvis's one file on the drive
 passed over. A task made from his words carries an identity made from his event.
 
 NEW WORDS FOR AN EARLIER MESSAGE (an edit) are his correction of it. They are answered as
-new words, and jarvis is told which task the earlier words made, so that a task made from
-the new ones takes its place: "pay him 200", corrected to "2000", leaves one task, and it
-says 2000.
+new words, and jarvis is told the identities his earlier wordings were answered under: the
+message they replace, and every other change to it the door lists. Those are read from the
+door each time and not remembered, so a lost file changes nothing. A task made from the new
+words takes the place of whichever of them is still an open task, and is put where he had
+put that one: "pay him 200", corrected to "2000", leaves one task, and it says 2000. Only a
+task takes a task's place: a correction that is no task ("done 3") leaves the earlier one.
 
-WHAT WAS PASSED ON BEFORE JARVIS KEPT A RECORD IS HISTORY. The first time it reads the
-hand-in room it writes down when (``words_since``). If the file is ever lost, what the
-keeper passed on more than ``GRACE_S`` before the new record began is settled unread and
-unanswered: it was answered once already, and "done 3" must not be done again.
+WHAT WAS PASSED ON BEFORE JARVIS KEPT A RECORD IS HISTORY, once it has been in its hand-in
+room before. When it first comes into that room, everything in it is new (``words_since``
+0). When it finds itself already in the room with no record of having read it, the file
+was lost: it writes down when, by this box's clock, and what the keeper passed on more than
+``GRACE_S`` before that is settled unread and unanswered. It was answered once already,
+and "done 3" must not be done again. (A clock more than that far ahead of the door's would
+pass over his latest words too, on that one pass.)
 
 Until the keeper has made jarvis its room and let it into the door room, nothing is read
 and nothing is wrong: it looks again once a minute. A room it knew and can no longer ask
@@ -69,8 +75,9 @@ LOOK_EVERY_S = 60.0  # how often a room the keeper has not made yet is looked fo
 UNCHECKED = "Not taken: I could not check that these words were yours. Say it again?"
 CUT = "\n[cut]"
 # respond(his words, the task's identity, the keeper's line on what they were about, the
-# identity of the task the earlier words of this message made: None when they made none)
-Respond = Callable[[str, str, "str | None", "str | None"], str]
+# identities his earlier wordings of the same message were answered under: none when these
+# words replace nothing)
+Respond = Callable[[str, str, "str | None", "tuple[str, ...]"], str]
 
 
 def agent(account: str) -> contract.Agent:
@@ -94,11 +101,13 @@ def rooms(
 ) -> tuple[str | None, str | None]:
     """(jarvis's hand-in room, the door room), each None while the keeper has not let
     jarvis into it. A room it knows is asked about every pass (is jarvis still in it);
-    one it does not know is looked for once a minute."""
+    one it does not know is looked for once a minute. A hand-in room it comes into now,
+    with no record of reading one, is new: nothing in it is history."""
     known = (kept.get("hand_in"), kept.get("hall"))
     if None in known and now - float(kept.get("looked", 0)) < LOOK_EVERY_S:
         return known
     me, keeper = there["me"], there["keeper"]
+    was_in = _joined(ask, token) if known[0] is None else None
 
     def room(known_as: str | None, name: str) -> str | None:
         try:
@@ -113,7 +122,36 @@ def rooms(
     own = room(known[0], contract.room_name(there["account"]))
     hall = room(known[1], client.DOOR_ROOM)
     kept.update({"hand_in": own, "hall": hall, "looked": now})
+    if was_in is not None and own is not None and own not in was_in:
+        kept.setdefault("words_since", 0)  # it came into the room now: all of it is new
     return own, hall
+
+
+def _joined(ask: client.Ask, token: str) -> list[str]:
+    """The rooms jarvis is in."""
+    status, answer = ask("GET", f"{matrix.API}/joined_rooms", None, token)
+    rooms = answer.get("joined_rooms") if status == 200 and isinstance(answer, Mapping) else None
+    if not isinstance(rooms, list):
+        raise client.DoorError(f"the door did not say which rooms jarvis is in ({status})", status)
+    return [str(room) for room in rooms]
+
+
+def earlier_wordings(heard: contract.Said, read: Mapping[str, object]) -> tuple[str, ...]:
+    """The identities his earlier wordings of the same message were answered under: that
+    of the message these words replace, and of every other change to it the door lists.
+    None when these words replace nothing. What the door lists is only ever looked up as a
+    task's identity, so an event that is no wording of his finds nothing."""
+    if not heard.replaces:
+        return ()
+    newer = read.get("newer")
+    others = [
+        one.get("event_id") for one in (newer if isinstance(newer, list) else [])
+        if isinstance(one, Mapping)
+    ]
+    events = dict.fromkeys(
+        e for e in (heard.replaces, *others) if isinstance(e, str) and e != heard.event
+    )
+    return tuple(matrix.identity_of(event) for event in events)
 
 
 def passed_on(events: list[Mapping[str, Any]], keeper: str) -> list[tuple[str, Any, int]]:
@@ -136,10 +174,10 @@ def _ms(stamp: object) -> int:
 def judge(
     ask: client.Ask, token: str, there: Mapping[str, str], own: str, hall: str,
     told: object, recorded: Mapping[str, Mapping[str, object]],
-) -> tuple[str, str, dict[str, object]]:
-    """(verdict, why, what to write down) for one thing the keeper passed on, after
-    reading the door room. What the door will not show jarvis (403) cannot be checked,
-    and is "no". A door that is unwell raises, and the pass is made again."""
+) -> tuple[str, str, dict[str, object], Mapping[str, object]]:
+    """(verdict, why, what to write down, what was read) for one thing the keeper passed
+    on, after reading the door room. What the door will not show jarvis (403) cannot be
+    checked, and is "no". A door that is unwell raises, and the pass is made again."""
     try:
         read = client.read_said(
             ask, token, contract, told, own_room=own, door_room=hall, me=there["me"]
@@ -147,21 +185,22 @@ def judge(
     except client.DoorError as error:
         if error.status != 403:
             raise
-        return "no", "the door will not show it to jarvis", {}
-    return contract.believed_said(
+        return "no", "the door will not show it to jarvis", {}, {}
+    verdict, why, facts = contract.believed_said(
         told, read, agent(there["account"]), me=there["me"], guy=there["owner"],
         keeper=there["keeper"], own_room=own, door_room=hall, recorded=recorded,
     )
+    return verdict, why, facts, read
 
 
 def answer_to(
     verdict: str, heard: contract.Said, facts: Mapping[str, object], respond: Respond,
-    earlier: str | None = None,
+    earlier: tuple[str, ...] = (),
 ) -> str | None:
     """What he is told about one thing he said, or None when nothing is said: words that
     hold are answered as jarvis answers; words that cannot be checked are said to be so;
     a reaction, and words he took back, changed, or was answered for before, get no line.
-    `earlier` is the identity the earlier words of this message were answered under."""
+    `earlier` is what his earlier wordings of the same message were answered under."""
     if verdict in ("no", "late"):
         return UNCHECKED if heard.kind == "words" else None
     if verdict != "record" or heard.kind != "words":
@@ -203,18 +242,14 @@ def _settle(
             log.warning("The keeper passed on something that cannot be read (%s)", name)
         answer = None
     else:
-        verdict, why, facts = judge(ask, token, there, own, hall, told, kept.get("heard", {}))
+        verdict, why, facts, read = judge(
+            ask, token, there, own, hall, told, kept.get("heard", {})
+        )
         log.info("Door words %s: %s%s", heard.event, verdict, f" ({why})" if why else "")
-        # the message these words are the latest wording of, and what its last was made as
-        message = heard.replaces or heard.event
-        made = kept.get("made", {})
-        answer = answer_to(verdict, heard, facts, respond, made.get(message))
+        answer = answer_to(verdict, heard, facts, respond, earlier_wordings(heard, read))
         if verdict == "record":
             written = {**kept.get("heard", {}), str(facts["evidence"]): facts}
             kept["heard"] = dict(list(written.items())[-KEPT:])
-            if heard.kind == "words":
-                made = {**made, message: matrix.identity_of(heard.event)}
-                kept["made"] = dict(list(made.items())[-KEPT:])
         if answer is not None:
             kept["owed_said"] = {"to": heard.event, "text": cut(answer)}
     kept["settled"] = [*kept.get("settled", []), name][-KEPT:]
@@ -239,7 +274,9 @@ def one_pass(
         matrix.keep(path, kept)
     if own is None or hall is None:
         return 0
-    if "words_since" not in kept:  # the record begins: what was passed on before is history
+    if "words_since" not in kept:
+        # in the room already, and no record of reading it: the record was lost, and what
+        # was passed on before now is history (a room come into now is new: `rooms`)
         kept["words_since"] = int(now * 1000)
         matrix.keep(path, kept)
     history = int(kept["words_since"]) - int(GRACE_S * 1000)

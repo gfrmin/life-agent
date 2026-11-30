@@ -25,7 +25,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -194,7 +194,7 @@ def parse_intent(message: str) -> dict[str, Any]:
 
 def handle_action(
     parsed: dict[str, Any], user_id: int, identity: str | None = None, *,
-    about: str | None = None, shared: bool = False, earlier: str | None = None,
+    about: str | None = None, shared: bool = False, earlier: Sequence[str] = (),
 ) -> str:
     """Route a parsed intent to the event-sourced GTD; return the human reply.
 
@@ -205,8 +205,8 @@ def handle_action(
     what he said it about (another agent's item): it is filed beside a new task's text,
     and changes nothing else. ``shared`` is the door room, which other agents read: a
     question about his documents is not answered there (reach/words.py). ``earlier`` is
-    the identity of the task his earlier wording of the same message made: a task made
-    from the new wording takes its place.
+    what his earlier wordings of the same message were answered under: a task made from
+    the new wording takes the place of the task they made.
     """
     action = parsed.get("action", "chat")
 
@@ -333,7 +333,7 @@ _ONE_AT_A_TIME = threading.Lock()
 def respond(
     text: str, user_id: int, typing: Callable[[], None] = lambda: None,
     identity: str | None = None, *, about: str | None = None, shared: bool = False,
-    earlier: str | None = None,
+    earlier: Sequence[str] = (),
 ) -> str:
     """The reply to one message of the owner's, whichever transport carried it. The model
     is asked about his words alone: `about` (the door keeper's line) never reaches it.
@@ -362,7 +362,7 @@ def respond(
 
 def door_reply(
     text: str, identity: str, user_id: int, about: str | None = None, shared: bool = False,
-    earlier: str | None = None,
+    earlier: Sequence[str] = (),
 ) -> str:
     """`respond` for the door's room: a fault is said in the room, and the room goes on.
 
@@ -390,7 +390,7 @@ def door_room(
 ) -> None:
     """One pass over what he said in the door room that the keeper passed on to jarvis
     (reach/words.py), answered as `door_reply` answers, for a room other agents read."""
-    def said(text: str, identity: str, about: str | None, earlier: str | None) -> str:
+    def said(text: str, identity: str, about: str | None, earlier: tuple[str, ...]) -> str:
         return door_reply(text, identity, user_id, about, shared=True, earlier=earlier)
 
     words.one_pass(ask, token, there, kept, said, clock())
