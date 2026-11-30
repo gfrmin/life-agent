@@ -47,8 +47,9 @@ def add(
     ``replaces`` names what the earlier wordings of the same message were answered under
     (reach/words.py): whichever of them is still an open task is closed as superseded by
     the new one, so a corrected message leaves one task and not two. The new task is put
-    where he had put the old one (its list and date, unless the new words name their own;
-    its place on today's focus), so a corrected typo does not undo his sorting."""
+    where he had put the old one, so a corrected typo does not undo his sorting: in its
+    list, unless the new words name a list; on its date, unless they name a date or a
+    list (naming a list alone clears a date, as ``move`` does); on today's focus."""
     if list_name not in VALID_LISTS:
         return f"Invalid list '{list_name}'. Use one of: {', '.join(VALID_LISTS)}"
     parsed = store.parse_due_date(due_date)
@@ -66,8 +67,8 @@ def add(
             _supersede(_open(replaces, identity), identity)  # an earlier answer stopped short
             return f"Already added [{there['id']}] {there['text']}"
     old = _open(replaces, ident)
-    if old and list_name == "inbox" and not parsed:
-        list_name, parsed = str(old[0]["list"]), old[0]["due_date"]
+    if old and list_name == "inbox":  # the words name no list: his list, and his date
+        list_name, parsed = str(old[0]["list"]), parsed or old[0]["due_date"]
     is_today = is_today or any(row["is_today"] for row in old)
     event = ev.asserted(
         ident,

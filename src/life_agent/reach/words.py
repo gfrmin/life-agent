@@ -43,13 +43,14 @@ words takes the place of whichever of them is still an open task, and is put whe
 put that one: "pay him 200", corrected to "2000", leaves one task, and it says 2000. Only a
 task takes a task's place: a correction that is no task ("done 3") leaves the earlier one.
 
-WHAT WAS PASSED ON BEFORE JARVIS KEPT A RECORD IS HISTORY, once it has been in its hand-in
-room before. When it first comes into that room, everything in it is new (``words_since``
-0). When it finds itself already in the room with no record of having read it, the file
-was lost: it writes down when, by this box's clock, and what the keeper passed on more than
-``GRACE_S`` before that is settled unread and unanswered. It was answered once already,
-and "done 3" must not be done again. (A clock more than that far ahead of the door's would
-pass over his latest words too, on that one pass.)
+WHAT IT ANSWERED BEFORE IT KEPT A RECORD IS HISTORY. With no record of reading its hand-in
+room (its first coming in, or a file that was lost), it asks the door when jarvis last
+handed the keeper an answer there, and writes that down (``words_since``, by the door's
+own clock, 0 when it never has). What the keeper passed on up to then is settled unread
+and unanswered: it was dealt with once already, and "done 3" must not be done again.
+What was passed on after it is new, however long it has waited. The door's record of
+jarvis's own answers is what is trusted: no clock of this box's, and nothing it has to
+have seen itself, so a pass that broke as it first came in changes nothing.
 
 Until the keeper has made jarvis its room and let it into the door room, nothing is read
 and nothing is wrong: it looks again once a minute. A room it knew and can no longer ask
@@ -58,10 +59,12 @@ about (the door says 403 or 404) is looked for afresh, as one it never knew.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from life_agent.reach import door, matrix
 from life_agent.reach.keeper import client, contract
@@ -70,7 +73,7 @@ log = logging.getLogger("jarvis.door.words")
 
 PAGE = 50  # how many of the keeper's events are asked for at once
 KEPT = 500  # how many settled events, and how many things he said, are remembered
-GRACE_S = 600  # how long before its record began the keeper's passing-on still counts
+ANSWERS = 20  # how many of its latest answers are asked for, to find the last
 LOOK_EVERY_S = 60.0  # how often a room the keeper has not made yet is looked for
 UNCHECKED = "Not taken: I could not check that these words were yours. Say it again?"
 CUT = "\n[cut]"
@@ -101,13 +104,11 @@ def rooms(
 ) -> tuple[str | None, str | None]:
     """(jarvis's hand-in room, the door room), each None while the keeper has not let
     jarvis into it. A room it knows is asked about every pass (is jarvis still in it);
-    one it does not know is looked for once a minute. A hand-in room it comes into now,
-    with no record of reading one, is new: nothing in it is history."""
+    one it does not know is looked for once a minute."""
     known = (kept.get("hand_in"), kept.get("hall"))
     if None in known and now - float(kept.get("looked", 0)) < LOOK_EVERY_S:
         return known
     me, keeper = there["me"], there["keeper"]
-    was_in = _joined(ask, token) if known[0] is None else None
 
     def room(known_as: str | None, name: str) -> str | None:
         try:
@@ -122,18 +123,31 @@ def rooms(
     own = room(known[0], contract.room_name(there["account"]))
     hall = room(known[1], client.DOOR_ROOM)
     kept.update({"hand_in": own, "hall": hall, "looked": now})
-    if was_in is not None and own is not None and own not in was_in:
-        kept.setdefault("words_since", 0)  # it came into the room now: all of it is new
     return own, hall
 
 
-def _joined(ask: client.Ask, token: str) -> list[str]:
-    """The rooms jarvis is in."""
-    status, answer = ask("GET", f"{matrix.API}/joined_rooms", None, token)
-    rooms = answer.get("joined_rooms") if status == 200 and isinstance(answer, Mapping) else None
-    if not isinstance(rooms, list):
-        raise client.DoorError(f"the door did not say which rooms jarvis is in ({status})", status)
-    return [str(room) for room in rooms]
+def last_answer(ask: client.Ask, token: str, own: str, me: str) -> int:
+    """When jarvis last handed the keeper an answer in its hand-in room, by the door's
+    clock, in milliseconds; 0 when it never has. Only its own events count. A door that
+    cannot say raises: "could not look" is never "it has answered nothing"."""
+    query = urlencode({
+        "dir": "b", "limit": str(ANSWERS), "filter": json.dumps({"types": [contract.REPLY_EVENT]}),
+    })
+    path = f"{matrix.API}/rooms/{quote(own, safe='')}/messages"  # PII-OK: a URL path on the door
+    status, answer = ask("GET", f"{path}?{query}", None, token)
+    chunk = answer.get("chunk") if status == 200 and isinstance(answer, Mapping) else None
+    if not isinstance(chunk, list):
+        raise client.DoorError(f"the door did not list jarvis's answers (status {status})", status)
+    return max(
+        (
+            _ms(event.get("origin_server_ts"))
+            for event in chunk
+            if isinstance(event, Mapping)
+            and event.get("type") == contract.REPLY_EVENT
+            and event.get("sender") == me
+        ),
+        default=0,
+    )
 
 
 def earlier_wordings(heard: contract.Said, read: Mapping[str, object]) -> tuple[str, ...]:
@@ -275,11 +289,11 @@ def one_pass(
     if own is None or hall is None:
         return 0
     if "words_since" not in kept:
-        # in the room already, and no record of reading it: the record was lost, and what
-        # was passed on before now is history (a room come into now is new: `rooms`)
-        kept["words_since"] = int(now * 1000)
+        # no record of reading this room: what was passed on up to jarvis's last answer in
+        # it was dealt with once already (it has given none when it first comes in)
+        kept["words_since"] = last_answer(ask, token, own, there["me"])
         matrix.keep(path, kept)
-    history = int(kept["words_since"]) - int(GRACE_S * 1000)
+    history = int(kept["words_since"])
     if kept.get("owed_said"):  # an answer made and not yet sent: send it, ask nothing again
         _deliver(ask, token, own, kept, path)
     done = 0
@@ -289,8 +303,8 @@ def one_pass(
         for name, told, at in passed_on(events, there["keeper"]):
             if name in kept.get("settled", []):
                 continue
-            if at < history:
-                log.info("Passed on before jarvis kept a record (%s): history", name)
+            if history and at <= history:
+                log.info("Passed on before jarvis's last answer (%s): history", name)
                 told = None  # settled unread: it was answered once already
             done += _settle(ask, token, there, own, hall, kept, path, name, told, respond)
         if not end or end == since:

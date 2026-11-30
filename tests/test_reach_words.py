@@ -76,6 +76,11 @@ def edit(body: str, of: str = "$his", event_id: str = "$edit", at: int = SAID + 
     return ev(event_id, "m.room.message", sender, HALL, at, content)
 
 
+def answered(event_id: str, his: str, at: int, sender: str = ME) -> dict[str, Any]:
+    """An answer handed to the keeper in jarvis's hand-in room, some time before."""
+    return ev(event_id, contract.REPLY_EVENT, sender, OWN, at, contract.reply(his, "Done."))
+
+
 def passed(event_id: str, his: str, body: str, kind: str = "words", sender: str = KEEPER,
            **more: Any) -> dict[str, Any]:
     """The keeper's event in jarvis's hand-in room, passing on something he said."""
@@ -97,6 +102,7 @@ class Door:
         self.refuses = False  # the door will never take what is sent
         self.hidden: set[str] = set()  # events the door will not show
         self.ends = True  # does a listing say where it ended
+        self.listed_backwards = 0  # how often a room's latest events were asked for
 
     def of(self, room: str, event_id: str) -> dict[str, Any] | None:
         return next((e for e in self.events
@@ -130,7 +136,10 @@ class Door:
             if self.refuses:
                 return 400, {"errcode": "M_BAD_JSON"}
             self.sent.append((room, parts[7], body))
-            return 200, {"event_id": f"$sent{len(self.sent)}"}
+            took = max(e["origin_server_ts"] for e in self.events) + 1000  # the door's clock
+            name = f"$sent{len(self.sent)}"
+            self.events.append(ev(name, parts[7], ME, room, took, body))
+            return 200, {"event_id": name}
         if what == "state" and parts[7] == "m.room.name":
             return 200, {"name": self.names[room]}
         if what == "state" and parts[7] == "m.room.member":
@@ -155,6 +164,10 @@ class Door:
             return (200, {"end": f"t{self.events.index(found) + 1}"}) if found else (404, {})
         if what == "messages":
             kinds = json.loads(asked["filter"])["types"]
+            if asked["dir"] == "b":  # the latest first, as many as were asked for
+                self.listed_backwards += 1
+                found = [e for e in self.events if e["room_id"] == room and e["type"] in kinds]
+                return 200, {"chunk": found[::-1][:int(asked["limit"])]}
             after = self.events[int(asked.get("from", "t0")[1:]):]
             chunk = [e for e in after if e["room_id"] == room and e["type"] in kinds]
             end = {"end": f"t{len(self.events)}"} if self.ends and chunk else {}
@@ -174,6 +187,16 @@ def echo(seen: Seen) -> words.Respond:
         seen.append((text, identity, about, earlier))
         return f"you said {text}"
     return respond
+
+
+def earlier_of(door: Door, there: dict[str, str], name: str) -> tuple[str, ...]:
+    """What a correction is told of his earlier wordings, read from the door with nothing
+    remembered: the keeper's event `name`, judged afresh."""
+    told = next(e["content"] for e in door.events if e["event_id"] == name)
+    heard = contract.said_read(told)
+    assert heard is not None
+    read = words.judge(door.ask, "tok", there, OWN, HALL, told, {})[3]
+    return words.earlier_wordings(heard, read)
 
 
 def rooms_known() -> dict[str, Any]:
@@ -296,10 +319,7 @@ def test_a_correction_is_answered_with_the_task_its_earlier_words_made(
                     ("pay him 2500", third, None, (first, second))]
     assert "made" not in kept
     # so a record that was lost changes nothing about what a correction takes the place of
-    lost: Seen = []
-    kept = {**rooms_known(), "words_since": 0, "settled": ["$k1", "$k2"]}
-    assert one_pass(door, there, kept, lost) == 1
-    assert lost == [("pay him 2500", third, None, (first, second))]
+    assert earlier_of(door, there, "$k3") == (first, second)
 
 
 def test_a_correction_takes_the_place_of_the_task_through_a_wording_that_made_none(
@@ -334,9 +354,15 @@ def test_a_corrected_task_stays_where_he_had_put_it() -> None:
     assert said == "Added [2] pay him 2000 to #scheduled (due 2026-12-05), in place of [1]"
     assert "pay him 2000" in store.get_today_tasks(USER)
     # words that say where it goes are his latest word on that
+    # (a list named alone clears the date, as "move 2 to next" does)
     said = commands.add(USER, "pay him 2500", "next", identity="c", replaces=["a", "b"])
     assert said == "Added [3] pay him 2500 to #next, in place of [2]"
     assert "pay him 2500" in store.get_today_tasks(USER)
+    # and words that give a date and no list keep his list, with the new date
+    commands.add(USER, "call bob", "inbox", "2026-12-04", identity="x")
+    commands.move(USER, 4, "someday", "2026-12-04")
+    said = commands.add(USER, "call rob", "inbox", "2026-12-09", identity="y", replaces=["x"])
+    assert said == "Added [5] call rob to #someday (due 2026-12-09), in place of [4]"
 
 
 def test_a_corrected_message_leaves_one_task_and_it_says_the_new_words(
@@ -372,37 +398,83 @@ def test_what_a_task_takes_the_place_of_is_an_open_task_and_never_itself() -> No
     assert "[2]" not in listed and "[5]" in listed and "[3]" in listed and "[4]" in listed
 
 
-def test_after_a_lost_record_what_was_passed_on_long_before_is_history(
-    there: dict[str, str],
+@pytest.mark.parametrize("remembered", [{}, {"hand_in": OWN, "hall": HALL}])
+def test_with_its_record_lost_what_it_answered_before_is_history(
+    there: dict[str, str], remembered: dict[str, Any]
 ) -> None:
     seen: Seen = []
-    door = Door(typed("done 3"), passed("$k1", "$his", "done 3"))
-    passed_at = (SAID + 30_000) / 1000  # when the keeper passed it on, in seconds
-    kept = rooms_known()  # in its rooms already, and nothing else is remembered
-    assert one_pass(door, there, kept, seen, now=passed_at + 3600) == 0
+    # "done 3" was passed on and answered; then the file was lost, whole or in part
+    door = Door(typed("done 3"), passed("$k1", "$his", "done 3"),
+                answered("$r1", "$his", SAID + 31_000))
+    kept = dict(remembered)
+    assert one_pass(door, there, kept, seen) == 0
+    assert (kept["hand_in"], kept["hall"]) == (OWN, HALL)
+    assert kept["words_since"] == SAID + 31_000  # the door's own time of its last answer
     assert seen == [] and door.replies() == [] and kept["settled"] == ["$k1"]
-    began = kept["words_since"]
-    assert began == int((passed_at + 3600) * 1000)
-    # what he says from then on is answered, however much later the pass: the record's
-    # beginning is written down once
+    # what he says from then on is answered, and the door is asked for its last answer once
     late = SAID + 3_700_000
     door.events += [typed(REMIND, "$his2", at=late),
                     {**passed("$k2", "$his2", REMIND), "origin_server_ts": late + 1000}]
-    assert one_pass(door, there, kept, seen, now=passed_at + 9 * 3600) == 1
-    assert kept["words_since"] == began and [s[0] for s in seen] == [REMIND]
+    assert one_pass(door, there, kept, seen) == 1
+    assert kept["words_since"] == SAID + 31_000 and [s[0] for s in seen] == [REMIND]
+    assert door.listed_backwards == 1
 
 
-def test_with_its_whole_file_lost_it_finds_its_rooms_and_answers_nothing_old(
+def test_what_was_passed_on_after_its_last_answer_is_new_however_long_it_waited(
     there: dict[str, str],
 ) -> None:
     seen: Seen = []
-    door = Door(typed("done 3"), passed("$k1", "$his", "done 3"))  # in both rooms already
-    kept: dict[str, Any] = {}
-    passed_at = (SAID + 30_000) / 1000
-    assert one_pass(door, there, kept, seen, now=passed_at + 3600) == 0
-    assert (kept["hand_in"], kept["hall"]) == (OWN, HALL)
-    assert kept["words_since"] == int((passed_at + 3600) * 1000)
-    assert seen == [] and door.replies() == [] and kept["settled"] == ["$k1"]
+    # its last answer was to something earlier; "$k1" came after it and was never answered
+    door = Door(answered("$r0", "$earlier", SAID - 60_000), typed(REMIND),
+                passed("$k1", "$his", REMIND))
+    kept = rooms_known()
+    days_later = (SAID + 30_000) / 1000 + 5 * 86_400
+    assert one_pass(door, there, kept, seen, now=days_later) == 1
+    assert kept["words_since"] == SAID - 60_000 and [s[0] for s in seen] == [REMIND]
+
+
+def test_only_its_own_answers_say_what_it_has_answered(there: dict[str, str]) -> None:
+    seen: Seen = []
+    door = Door(typed(REMIND), passed("$k1", "$his", REMIND),
+                answered("$r1", "$his", SAID + 31_000, sender=OTHER))
+    kept = rooms_known()
+    assert one_pass(door, there, kept, seen) == 1 and kept["words_since"] == 0
+
+
+def test_a_door_that_cannot_list_its_answers_is_not_one_it_never_answered_at(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed("done 3"), passed("$k1", "$his", "done 3"),
+                answered("$r1", "$his", SAID + 31_000))
+    kept = rooms_known()
+    door.down = "/messages"
+    with pytest.raises(client.DoorError):
+        one_pass(door, there, kept, seen)
+    assert "words_since" not in kept and seen == []
+    door.down = None
+    assert one_pass(door, there, kept, seen) == 0 and seen == []
+
+
+def test_a_pass_that_breaks_as_it_first_comes_in_loses_none_of_what_waited(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
+    door.joined = [HALL]
+    door.invites = {OWN: KEEPER}
+    kept: dict[str, Any] = {"room": "!jarvis:door.example.test", "hall": HALL}
+    # it takes the invitation, and the very next thing it asks the door fails
+    door.down = f"/state/m.room.member/{ME}"  # PII-OK: a URL path on the door
+    days_later = (SAID + 30_000) / 1000 + 5 * 86_400
+    with pytest.raises(client.DoorError):
+        one_pass(door, there, kept, seen, now=days_later)
+    assert door.joined == [HALL, OWN] and "hand_in" not in kept
+    # the next pass finds itself in the room with no record: the door says it has answered
+    # nothing there, so what waited is answered, and not passed over as history
+    door.down = None
+    assert one_pass(door, there, kept, seen, now=days_later + 60) == 1
+    assert kept["words_since"] == 0 and [s[0] for s in seen] == [REMIND]
 
 
 def test_words_that_replace_nothing_have_no_earlier_wording(there: dict[str, str]) -> None:
@@ -413,16 +485,6 @@ def test_words_that_replace_nothing_have_no_earlier_wording(there: dict[str, str
                 passed("$k1", "$his", REMIND))
     assert one_pass(door, there, rooms_known(), seen) == 1
     assert seen == [(REMIND, matrix.identity_of("$his"), None, ())]
-
-
-def test_what_was_passed_on_just_before_its_record_began_is_still_answered(
-    there: dict[str, str],
-) -> None:
-    seen: Seen = []
-    door = Door(typed(REMIND), passed("$k1", "$his", REMIND))
-    passed_at = (SAID + 30_000) / 1000
-    assert one_pass(door, there, rooms_known(), seen, now=passed_at + words.GRACE_S - 1) == 1
-    assert one_pass(door, there, rooms_known(), [], now=passed_at + words.GRACE_S + 1) == 0
 
 
 def test_a_room_it_knew_and_may_no_longer_ask_about_is_looked_for_afresh(
@@ -580,9 +642,8 @@ def test_it_goes_into_the_rooms_the_keeper_invites_it_to_and_no_others(
     assert one_pass(door, there, kept, seen, now=1100.0) == 1
     assert door.joined == [OWN, HALL] and trap in door.invites
     assert json.loads(Path(there["state"]).read_text())["hall"] == HALL
-    # it came into its hand-in room now: nothing there is history, whatever this box's
-    # clock says and however long his words had waited (the pass was at a "now" of 1100
-    # seconds, an age before them, and a pass an age after them answers the same)
+    # it has answered nothing in its hand-in room: nothing there is history, whatever
+    # this box's clock says and however long his words had waited
     assert kept["words_since"] == 0
 
 
