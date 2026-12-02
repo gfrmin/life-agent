@@ -45,6 +45,15 @@ log = logging.getLogger("jarvis")
 # cloud call per message, keyring-authed via core.llm. Env-overridable for
 # an A/B, defaulting to the repo's dated haiku pin.
 NLU_MODEL = os.environ.get("JARVIS_NLU_MODEL", "claude-haiku-4-5-20251001")
+# "on": in the door room, words that are no task (small talk, several requests, none) are
+# handed back to the door's keeper instead of answered. Only once jarvis is no longer the
+# door's fallback: the keeper refuses a fallback's hand-back (business-ops, the front desk).
+PASSES_ENV = "JARVIS_DOOR_PASSES"
+HANDED_BACK = frozenset({"chat"})  # the intents handed back from the door room
+
+
+def passes() -> bool:
+    return os.environ.get(PASSES_ENV, "").strip().lower() == "on"
 POLL_TIMEOUT = 30
 
 # The canonical intent vocabulary: one table, three
@@ -381,8 +390,12 @@ def respond(
             parsed = parse_intent(text)
         except NotOneRequestError as odd:
             log.warning("Not parsed as one request: %s", odd)
+            if shared and passes():
+                raise words.HandBackError from odd
             return SEVERAL_AT_ONCE if odd.several else NOT_A_REQUEST
         log.info("Parsed: %s", parsed.get("action", "unknown"))
+        if shared and passes() and parsed.get("action", "chat") in HANDED_BACK:
+            raise words.HandBackError
         return handle_action(
             parsed, user_id, identity, about=about, shared=shared, earlier=earlier
         )
@@ -402,6 +415,8 @@ def door_reply(
         return respond(
             text, user_id, identity=identity, about=about, shared=shared, earlier=earlier
         )
+    except words.HandBackError:
+        raise  # not jarvis's work: words.py hands it back to the keeper
     except SystemExit as stop:
         if stop.code in (None, 0):
             raise

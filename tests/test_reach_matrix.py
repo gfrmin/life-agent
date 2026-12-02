@@ -473,3 +473,39 @@ def test_with_telegram_on_jarvis_reads_the_door_beside_it_only_when_the_box_name
     monkeypatch.delenv("JARVIS_DOOR_OWNER")
     jarvis.main()
     assert started == ["telegram"]
+
+
+def test_in_the_door_room_small_talk_is_handed_back_only_when_passes_are_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While jarvis is the door's fallback the keeper refuses its hand-back: off by default."""
+    from life_agent.reach import words
+
+    monkeypatch.setattr(jarvis, "parse_intent", lambda text: {"action": "chat", "response": "Hi!"})
+    monkeypatch.delenv(jarvis.PASSES_ENV, raising=False)
+    assert jarvis.door_reply("what's up?", "door-a", USER, shared=True) == "Hi!"
+    monkeypatch.setenv(jarvis.PASSES_ENV, "on")
+    with pytest.raises(words.HandBackError):
+        jarvis.door_reply("what's up?", "door-b", USER, shared=True)
+    # never out of the door room, and never a task
+    assert jarvis.door_reply("what's up?", "door-c", USER, shared=False) == "Hi!"
+    monkeypatch.setattr(jarvis, "parse_intent", lambda text: {"action": "add", "text": text})
+    assert jarvis.door_reply("buy milk", "door-d", USER, shared=True).startswith("Added")
+
+
+def test_in_the_door_room_several_requests_are_handed_back_when_passes_are_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from life_agent.reach import words
+
+    def several(text: str) -> dict[str, Any]:
+        raise jarvis.NotOneRequestError(several=True)
+
+    monkeypatch.setattr(jarvis, "parse_intent", several)
+    monkeypatch.setenv(jarvis.PASSES_ENV, "on")
+    with pytest.raises(words.HandBackError):
+        jarvis.door_reply("what's up? and how?", "door-e", USER, shared=True)
+    monkeypatch.setenv(jarvis.PASSES_ENV, "off")
+    assert jarvis.door_reply("what's up? and how?", "door-f", USER, shared=True) == (
+        jarvis.SEVERAL_AT_ONCE
+    )
