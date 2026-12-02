@@ -408,6 +408,22 @@ def test_a_fault_in_a_door_reply_is_said_in_the_room(monkeypatch: pytest.MonkeyP
     assert jarvis.door_reply("buy milk", "door-x", USER) == "Something went wrong. Try again?"
 
 
+def test_two_requests_in_one_message_are_answered_in_the_room_not_crashed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import life_agent.core.llm as llm
+
+    two = json.dumps([{"action": "chat", "response": "Hi"}, {"action": "help"}])
+    monkeypatch.setattr(llm, "anthropic_complete",
+                        lambda *a, **k: type("R", (), {"text": two})())
+    said = jarvis.door_reply("what's up? and how do I ask two at once?", "door-x", USER)
+    assert said == jarvis.SEVERAL_AT_ONCE
+
+    monkeypatch.setattr(llm, "anthropic_complete",
+                        lambda *a, **k: type("R", (), {"text": json.dumps("hello")})())
+    assert jarvis.door_reply("hello?", "door-y", USER) == jarvis.NOT_A_REQUEST
+
+
 def test_a_refusal_by_the_model_is_said_in_the_room_and_a_stop_still_stops(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -220,6 +220,36 @@ def test_parse_intent_strips_code_fences(monkeypatch: pytest.MonkeyPatch) -> Non
     assert jarvis.parse_intent("stats") == {"action": "counts"}
 
 
+def _the_model_says(monkeypatch: pytest.MonkeyPatch, said: str) -> None:
+    import life_agent.core.llm as llm
+
+    monkeypatch.setattr(llm, "anthropic_complete",
+                        lambda *a, **k: type("R", (), {"text": said})())
+
+
+def test_one_request_in_a_list_is_that_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    _the_model_says(monkeypatch, json.dumps([{"action": "counts"}]))
+    assert jarvis.parse_intent("stats") == {"action": "counts"}
+
+
+@pytest.mark.parametrize(("said", "several"), [
+    (json.dumps([{"action": "chat", "response": "Hi"}, {"action": "help"}]), True),
+    (json.dumps([]), False),
+    (json.dumps(["hello"]), False),
+    (json.dumps("hello"), False),
+    (json.dumps(3), False),
+])
+def test_a_reply_that_is_not_one_request_is_named_never_guessed(
+    monkeypatch: pytest.MonkeyPatch, said: str, several: bool,
+) -> None:
+    """2026-12-02: two questions in one line came back from the model as a list of two
+    intents; `parsed.get` raised on the list and the room was told "Something went wrong"."""
+    _the_model_says(monkeypatch, said)
+    with pytest.raises(jarvis.NotOneRequestError) as odd:
+        jarvis.parse_intent("what's up? and how do I ask two at once?")
+    assert odd.value.several is several
+
+
 # --- transport (mocked HTTP) --------------------------------------------------
 
 

@@ -174,11 +174,26 @@ def _user_id() -> int:
     return int(secret("JARVIS_USER_ID"))
 
 
+class NotOneRequestError(ValueError):
+    """The model read his words as something other than one request: several at once, or
+    none at all. Named, never guessed (invariant 3): `respond` tells him which."""
+
+    def __init__(self, several: bool) -> None:
+        super().__init__("several requests in one message" if several else "no request")
+        self.several = several
+
+
+SEVERAL_AT_ONCE = "That reads as more than one request. Send them one at a time and I'll take each."
+NOT_A_REQUEST = "I couldn't read that as a request. Could you put it another way?"
+
+
 def parse_intent(message: str) -> dict[str, Any]:
     """One NLU call: the message against the INTENTS prompt → the intent JSON.
     A non-JSON reply raises (the caller's error path names it — invariant 3,
     never a silently guessed intent). Code-fence wrappers are stripped: prompt
-    steering asks for bare JSON, but a fenced reply is still an unambiguous one."""
+    steering asks for bare JSON, but a fenced reply is still an unambiguous one, and so is
+    one object in a list. Anything else that is not one object raises NotOneRequestError: on
+    2026-12-02 two questions in one line came back as a list of two intents."""
     from life_agent.core.llm import anthropic_complete
 
     prompt = render_prompt(date.today().isoformat())
@@ -188,7 +203,11 @@ def parse_intent(message: str) -> dict[str, Any]:
     content = reply.text.strip()
     if content.startswith("```"):
         content = content.strip("`").removeprefix("json").strip()
-    parsed: dict[str, Any] = json.loads(content)
+    parsed = json.loads(content)
+    if isinstance(parsed, list) and len(parsed) == 1:
+        parsed = parsed[0]
+    if not isinstance(parsed, dict):
+        raise NotOneRequestError(several=isinstance(parsed, list) and len(parsed) > 1)
     return parsed
 
 
@@ -353,7 +372,11 @@ def respond(
         if quick:  # a task by its number: no model is asked
             return handle_action(quick, user_id, identity, about=about, shared=shared)
         typing()
-        parsed = parse_intent(text)
+        try:
+            parsed = parse_intent(text)
+        except NotOneRequestError as odd:
+            log.warning("Not parsed as one request: %s", odd)
+            return SEVERAL_AT_ONCE if odd.several else NOT_A_REQUEST
         log.info("Parsed: %s", parsed.get("action", "unknown"))
         return handle_action(
             parsed, user_id, identity, about=about, shared=shared, earlier=earlier
