@@ -809,3 +809,44 @@ def test_a_sync_waits_on_the_hand_in_room_once_jarvis_has_one(there: dict[str, s
     matrix.one_pass(ask, "tok", there, kept, lambda text, identity: "")
     wanted = json.loads(dict(parse_qsl(asked[1].partition("?")[2]))["filter"])["room"]
     assert wanted["rooms"] == [kept["room"]]
+
+
+# --- what is no work of jarvis's goes back to the keeper (JARVIS_DOOR_PASSES) -------------
+
+
+def handing_back(seen: Seen) -> words.Respond:
+    def respond(text: str, identity: str, about: str | None, earlier: tuple[str, ...]) -> str:
+        seen.append((text, identity, about, earlier))
+        raise words.HandBackError
+    return respond
+
+
+def test_words_that_are_no_work_of_jarvis_are_handed_back_and_not_answered(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed("what's up?"), passed("$k1", "$his", "what's up?"))
+    kept = rooms_known()
+    assert words.one_pass(door.ask, "tok", there, kept, handing_back(seen), 1000.0) == 0
+    assert door.replies() == []
+    passes = [c for room, kind, c in door.sent if (room, kind) == (OWN, contract.PASS_EVENT)]
+    assert passes == [{"event": "$his"}] and contract.passed(passes[0]) == ("$his", None)
+    assert "owed_said" not in kept and kept["settled"] == ["$k1"]
+    # handed back once: a second pass asks nothing and hands nothing back again
+    assert words.one_pass(door.ask, "tok", there, kept, handing_back(seen), 1000.0) == 0
+    assert len(seen) == 1 and len(door.sent) == 1
+
+
+def test_a_hand_back_the_door_could_not_take_is_handed_back_when_it_is_back(
+    there: dict[str, str],
+) -> None:
+    seen: Seen = []
+    door = Door(typed("hello"), passed("$k1", "$his", "hello"))
+    kept = rooms_known()
+    door.down = "/send/"
+    with pytest.raises(client.DoorError):
+        words.one_pass(door.ask, "tok", there, kept, handing_back(seen), 1000.0)
+    assert kept["owed_said"] == {"to": "$his", "pass": True}
+    door.down = None
+    assert words.one_pass(door.ask, "tok", there, kept, handing_back(seen), 1000.0) == 0
+    assert len(seen) == 1 and [kind for _, kind, _ in door.sent] == [contract.PASS_EVENT]

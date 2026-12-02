@@ -80,6 +80,13 @@ KEPT = 500  # how many settled events, and how many things he said, are remember
 ANSWERS = 20  # how many of its latest answers are asked for, to find the last
 LOOK_EVERY_S = 60.0  # how often a room the keeper has not made yet is looked for
 UNCHECKED = "Not taken: I could not check that these words were yours. Say it again?"
+
+
+class HandBackError(Exception):
+    """Raised by `respond` for words in the door room that are not jarvis's work: they are
+    handed back to the keeper (``in.gfrm.door.pass``), which passes them on to whoever is
+    next, and jarvis says nothing. Only while jarvis is not the door's fallback: the keeper
+    refuses a fallback's hand-back, so jarvis.py raises it only when JARVIS_DOOR_PASSES is on."""
 CUT = "\n[cut]"
 # respond(his words, the task's identity, the keeper's line on what they were about, the
 # identities his earlier wordings of the same message were answered under: none when these
@@ -241,10 +248,16 @@ def _deliver(
     next pass sends the same words."""
     owed = kept["owed_said"]
     try:
-        client.hand(
-            ask, token, own, contract.REPLY_EVENT, client.name_for("reply", owed["to"]),
-            contract.reply(owed["to"], owed["text"]),
-        )
+        if owed.get("pass"):
+            client.hand(
+                ask, token, own, contract.PASS_EVENT, client.name_for("pass", owed["to"]),
+                contract.handed_back(owed["to"]),
+            )
+        else:
+            client.hand(
+                ask, token, own, contract.REPLY_EVENT, client.name_for("reply", owed["to"]),
+                contract.reply(owed["to"], owed["text"]),
+            )
     except client.DoorError as error:
         if not matrix.never_taken(error.status):
             raise
@@ -268,7 +281,11 @@ def _settle(
             ask, token, there, own, hall, told, kept.get("heard", {})
         )
         log.info("Door words %s: %s%s", heard.event, verdict, f" ({why})" if why else "")
-        answer = answer_to(verdict, heard, facts, respond, earlier_wordings(heard, read))
+        try:
+            answer = answer_to(verdict, heard, facts, respond, earlier_wordings(heard, read))
+        except HandBackError:
+            log.info("Door words %s: not jarvis's work, handed back", heard.event)
+            answer, kept["owed_said"] = None, {"to": heard.event, "pass": True}
         if verdict == "record":
             written = {**kept.get("heard", {}), str(facts["evidence"]): facts}
             kept["heard"] = dict(list(written.items())[-KEPT:])
