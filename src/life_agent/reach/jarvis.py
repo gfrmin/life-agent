@@ -183,7 +183,7 @@ class NotOneRequestError(ValueError):
         self.several = several
 
 
-SEVERAL_AT_ONCE = "That reads as more than one request. Send them one at a time and I'll take each."
+SEVERAL_AT_ONCE = "That reads as more than one request. Could you send them one at a time?"
 NOT_A_REQUEST = "I couldn't read that as a request. Could you put it another way?"
 
 
@@ -193,7 +193,8 @@ def parse_intent(message: str) -> dict[str, Any]:
     never a silently guessed intent). Code-fence wrappers are stripped: prompt
     steering asks for bare JSON, but a fenced reply is still an unambiguous one, and so is
     one object in a list. Anything else that is not one object raises NotOneRequestError: on
-    2026-12-02 two questions in one line came back as a list of two intents."""
+    2026-12-02 two questions in one line came back as a list of two intents. So does a reply
+    that is no JSON at all (prose), the commonest way a message holds no request."""
     from life_agent.core.llm import anthropic_complete
 
     prompt = render_prompt(date.today().isoformat())
@@ -203,11 +204,15 @@ def parse_intent(message: str) -> dict[str, Any]:
     content = reply.text.strip()
     if content.startswith("```"):
         content = content.strip("`").removeprefix("json").strip()
-    parsed = json.loads(content)
+    try:
+        parsed = json.loads(content)
+    except ValueError as prose:
+        raise NotOneRequestError(several=False) from prose
     if isinstance(parsed, list) and len(parsed) == 1:
         parsed = parsed[0]
     if not isinstance(parsed, dict):
-        raise NotOneRequestError(several=isinstance(parsed, list) and len(parsed) > 1)
+        requests = [one for one in parsed if isinstance(one, dict)] if isinstance(parsed, list) else []
+        raise NotOneRequestError(several=len(requests) > 1)
     return parsed
 
 

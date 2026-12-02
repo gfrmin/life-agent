@@ -238,6 +238,8 @@ def test_one_request_in_a_list_is_that_request(monkeypatch: pytest.MonkeyPatch) 
     (json.dumps(["hello"]), False),
     (json.dumps("hello"), False),
     (json.dumps(3), False),
+    (json.dumps(["a", "b"]), False),  # words, not requests
+    ("Sure! Here you go", False),  # prose: no JSON at all
 ])
 def test_a_reply_that_is_not_one_request_is_named_never_guessed(
     monkeypatch: pytest.MonkeyPatch, said: str, several: bool,
