@@ -385,9 +385,11 @@ def test_a_stop_is_no_fault_and_ends_the_reading(
     def stop(*_: object, **__: object) -> int:
         raise SystemExit(0)
 
+    def again(seconds: float) -> None:
+        raise Stop  # caught and tried again: the stop was taken for a fault
+
     monkeypatch.setattr(tasks_door, "one_pass", stop)
-    slept: list[float] = []
-    monkeypatch.setattr(tasks_door.time, "sleep", slept.append)
+    monkeypatch.setattr(tasks_door.time, "sleep", again)
     with pytest.raises(SystemExit) as stopped:
         tasks_door.loop(ANSWER, door=Door())  # type: ignore[arg-type]
-    assert stopped.value.code == 0 and slept == []
+    assert stopped.value.code == 0
