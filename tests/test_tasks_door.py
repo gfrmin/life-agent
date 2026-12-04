@@ -371,3 +371,23 @@ def test_a_door_named_without_https_is_said_at_the_start(
     monkeypatch.setenv("DOORMAN_URL", "http://door.example.test:6170")
     with pytest.raises(SystemExit):
         tasks_door.configured()
+
+
+def test_a_stop_is_no_fault_and_ends_the_reading(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Doorman alone runs in jarvis's main thread, where SIGTERM's handler exits 0: that
+    stops jarvis, and is never caught and tried again."""
+    monkeypatch.setenv("JARVIS_DOORMAN", "on")
+    monkeypatch.setenv("DOORMAN_URL", "https://door.example.test:6170")
+    monkeypatch.setenv("JARVIS_DOORMAN_STATE", str(path))
+
+    def stop(*_: object, **__: object) -> int:
+        raise SystemExit(0)
+
+    monkeypatch.setattr(tasks_door, "one_pass", stop)
+    slept: list[float] = []
+    monkeypatch.setattr(tasks_door.time, "sleep", slept.append)
+    with pytest.raises(SystemExit) as stopped:
+        tasks_door.loop(ANSWER, door=Door())  # type: ignore[arg-type]
+    assert stopped.value.code == 0 and slept == []

@@ -141,7 +141,8 @@ def loop(answer: Answer, *, forever: bool = True,
     """Read doorman for as long as the process runs. A door that does not answer is waited
     for; a fault is said in the log and never stops jarvis, nor this reading: a key the
     keyring will not give now (SystemExit, core.llm.secret) is asked for again, for a
-    thread drops a SystemExit without a word."""
+    thread drops a SystemExit without a word. A stop (exit 0) goes on up, as in
+    jarvis.door_reply."""
     there = configured()
     if there is None:
         return
@@ -158,6 +159,8 @@ def loop(answer: Answer, *, forever: bool = True,
                 raise
             time.sleep(AGAIN_S)
         except (Exception, SystemExit) as fault:
+            if isinstance(fault, SystemExit) and fault.code in (None, 0):
+                raise  # a stop (SIGTERM's handler, in the main thread) is no fault
             log.error("Doorman: stopped (%s: %s); trying again in %.0fs",
                       type(fault).__name__, str(fault)[:300], AGAIN_S, exc_info=True)
             if not forever:
