@@ -30,7 +30,8 @@ def _hermetic_reach(monkeypatch: pytest.MonkeyPatch) -> None:
     exercises (gfrmin/ops#274, win B3)."""
     for name in ("TELEGRAM_REACH", "DOOR_URL", "DOOR_SERVER", "DOOR_ACCOUNT",
                  "JARVIS_DOOR_ACCOUNT", "JARVIS_DOOR_OWNER", "JARVIS_DOOR_PASSES",
-                 "JARVIS_DOOR_VERBATIM"):
+                 "JARVIS_DOOR_VERBATIM", "JARVIS_DOORMAN", "DIGEST_DOORMAN", "DOORMAN_URL",
+                 "JARVIS_DOORMAN_STATE"):
         monkeypatch.delenv(name, raising=False)
 
 

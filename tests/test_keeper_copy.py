@@ -47,3 +47,14 @@ def test_the_shape_sees_a_change_of_meaning_and_not_of_layout() -> None:
     assert relaid != source and digest(relaid) == digest(source)
     changed = source.replace("NAMED_UNKNOWN = 5", "NAMED_UNKNOWN = 6")
     assert changed != source and digest(changed) != digest(source)
+
+
+# Doorman's client as jarvis carries it (src/life_agent/reach/doorman.py): business-ops
+# jobs/doorman/agent.py at 8cbfe01, held to its shape the same way. Every agent at doorman
+# copies the same file and names the commit it copied.
+DOORMAN = KEEPER.parent / "doorman.py"
+DOORMAN_SHAPE = "f677a3ddd087c8424736785bcd13944b97627c2111bc56688f4da79082cabe02"
+
+
+def test_the_doorman_copy_is_doormans_own_client() -> None:
+    assert digest(DOORMAN.read_text()) == DOORMAN_SHAPE
