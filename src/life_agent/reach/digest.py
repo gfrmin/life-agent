@@ -16,7 +16,7 @@ import os
 import sys
 from datetime import UTC, date, datetime, timedelta
 
-from life_agent.reach import door, telegram
+from life_agent.reach import door, tasks_door, telegram
 from life_agent.tasks.store import get_db, owner_user_id
 
 # How many #next tasks the digest shows before naming the remainder.
@@ -122,6 +122,14 @@ def build_digest(user_id: int) -> str | None:
     return "\n".join(lines)
 
 
+def hand_over(digest: str) -> tuple[bool, str]:
+    """Today's list to the door: to doorman when this box switches it on
+    (reach/tasks_door.py), else to the old door's keeper (reach/door.py). Never raises."""
+    if tasks_door.list_switched():
+        return tasks_door.post_list(digest, date.today())
+    return door.hand_over(digest)
+
+
 def main() -> None:
     # the owner convention (JARVIS_USER_ID env/keyring, else the store's sole user) —
     # the same resolution every other surface uses, not a distinct-user scan
@@ -133,7 +141,7 @@ def main() -> None:
         # The door is where the morning list goes (gfrmin/ops#274, win B3): a list that did
         # not reach it is a failed run, so its dead-man goes red and systemd tries again.
         # The keeper takes the day's id once, so a second try shows nothing twice.
-        handed, said = door.hand_over(digest)
+        handed, said = hand_over(digest)
         print(f"door: {said}", file=sys.stdout if handed else sys.stderr)
         if not handed:
             sys.exit(1)
@@ -146,7 +154,7 @@ def main() -> None:
         print(f"Failed to send digest to {user_id}: {e}", file=sys.stderr)
     # With Telegram on, the door is a mirror after the authoritative send and independent
     # of it, as before the move.
-    _, said = door.hand_over(digest)
+    _, said = hand_over(digest)
     if said != "no door configured":
         print(f"door: {said}")
     if failed is not None:

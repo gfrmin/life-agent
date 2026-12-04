@@ -73,7 +73,10 @@ line-length = 100
 # one edit per file); upstream style is not ours to lint.
 # reach/keeper is gfrmin/door's contract and client, copied: tests/test_keeper_copy.py holds
 # each file to that repo's record of it, so it is laid out, and linted, as it is there.
-extend-exclude = ["scripts/atm_bench/vendored", "archive", "src/life_agent/reach/keeper"]
+# reach/doorman.py is business-ops jobs/doorman/agent.py, copied the same way
+# (tests/test_keeper_copy.py).
+extend-exclude = ["scripts/atm_bench/vendored", "archive", "src/life_agent/reach/keeper",
+                  "src/life_agent/reach/doorman.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF"]
@@ -149,4 +152,10 @@ ignore_errors = true
 # types them, not to this package's strict gate. Named one by one: a concrete name is what
 # takes precedence over the `life_agent.*` override above.
 module = ["life_agent.reach.keeper.contract", "life_agent.reach.keeper.client"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+# doorman's client, copied from business-ops jobs/doorman/agent.py (tests/test_keeper_copy.py):
+# typed as that repo types it.
+module = ["life_agent.reach.doorman"]
 ignore_errors = true

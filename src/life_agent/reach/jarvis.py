@@ -32,7 +32,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from life_agent.core import ask_client, secret
-from life_agent.reach import matrix, telegram, words
+from life_agent.reach import matrix, tasks_door, telegram, words
 from life_agent.tasks import commands, store
 
 logging.basicConfig(
@@ -380,6 +380,30 @@ def _heartbeat() -> None:
 _ONE_AT_A_TIME = threading.Lock()
 
 
+def verbatim_answer(
+    text: str, user_id: int, identity: str | None, *, earlier: Sequence[str] = (),
+    reply: bool = False,
+) -> str:
+    """His words at the door, read by rule and by no model: what is no reply is one new
+    task, word for word, on one line; a reply is "done N" or "later N", or he is told
+    that is all a reply takes. Called holding `_ONE_AT_A_TIME`."""
+    if not reply:
+        one_line = " ".join(text.split())  # his words, on the one line a task has
+        return handle_action({"action": "add", "text": one_line}, user_id, identity,
+                             shared=True, earlier=earlier)
+    numbered = quick_command(text)
+    return handle_action(numbered, user_id, identity, shared=True) if numbered else ONLY_THESE
+
+
+def doorman_answer(
+    text: str, identity: str, earlier: tuple[str, ...], reply: bool, *, user_id: int
+) -> str:
+    """`verbatim_answer` for what doorman gives the task list (reach/tasks_door.py). A
+    fault is raised, never said: the entry is left, and doorman gives it again."""
+    with _ONE_AT_A_TIME:
+        return verbatim_answer(text, user_id, identity, earlier=earlier, reply=reply)
+
+
 def respond(
     text: str, user_id: int, typing: Callable[[], None] = lambda: None,
     identity: str | None = None, *, about: str | None = None, shared: bool = False,
@@ -393,12 +417,7 @@ def respond(
     global LAST_DECISION_ID
     with _ONE_AT_A_TIME:
         if shared and verbatim():
-            if not reply:
-                one_line = " ".join(text.split())  # his words, on the one line a task has
-                return handle_action({"action": "add", "text": one_line}, user_id, identity,
-                                     shared=True, earlier=earlier)
-            numbered = quick_command(text)
-            return handle_action(numbered, user_id, identity, shared=True) if numbered else ONLY_THESE
+            return verbatim_answer(text, user_id, identity, earlier=earlier, reply=reply)
         # A bare one-bit verdict binds to the last know-mode answer without a model
         # round-trip (deterministic, reaction-loop economics). With no pending answer it
         # falls through to the ordinary NLU.
@@ -509,12 +528,21 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log.info("Jarvis GTD bot starting (model=%s)", NLU_MODEL)
     at_door, on_telegram = matrix.configured() is not None, telegram.enabled()
-    if not (at_door or on_telegram):
+    at_doorman = tasks_door.configured() is not None
+    if not (at_door or on_telegram or at_doorman):
         log.error("No door is configured and Telegram is off (%s): nowhere to listen",
                   telegram.REACH_ENV)
         sys.exit(1)
     store.init_db()
     user_id = _user_id()
+    tasks = functools.partial(doorman_answer, user_id=user_id)
+    if at_doorman and not (at_door or on_telegram):
+        tasks_door.loop(tasks)  # doorman alone, in the foreground
+        return
+    if at_doorman:
+        # the task list at doorman, beside the rooms: one store, one lock
+        threading.Thread(target=tasks_door.loop, args=(tasks,), name="doorman",
+                         daemon=True).start()
     answer = functools.partial(door_reply, user_id=user_id)
     beside = functools.partial(door_room, user_id=user_id)
     if not on_telegram:
