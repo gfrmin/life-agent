@@ -18,10 +18,11 @@ business):
 
 - a task (new text, or new wording of a task): one new task, his words on one line, under
   an identity made from his message, and a tick under it. New wording takes the place of
-  the task the earlier wordings made, wherever he had put it.
+  the task the earlier wordings made, wherever he had put it. A task the task list will not
+  file (no words in it) gets the task list's line instead of a tick.
 - words (a reply to the morning list, or to a message of his that was no task): "done 3"
   or "later 3", answered under his message; anything else is told what a reply takes.
-- an emoji: nothing is done, and it is taken with nothing shown.
+- an emoji: nothing is done, and it is taken with a tick (on his emoji), never a line.
 
 NOTHING IS DONE TWICE. Each entry is read again just before it is acted on (gone, when he
 took it back or reworded it), what was done is written down, and then it is taken: an entry
@@ -57,6 +58,7 @@ KEY_NAME = "DOORMAN_TASKS_KEY"
 WAIT_S = 50  # how long one look at the inbox waits for something to come
 AGAIN_S = 30.0  # how long a door that did not answer is left before it is asked again
 KEPT = 500  # how many entries done, and how many messages' wordings, are remembered
+FILED = ("Added [", "Already added [")  # how the task list says a task is in (tasks.commands.add)
 
 # answer(his words, the task's identity, what his earlier wordings were answered under,
 # whether it is a reply): what he is told; for a task, what the task list said of it
@@ -68,8 +70,8 @@ def configured() -> dict[str, str] | None:
     if os.environ.get(SWITCH_ENV, "").strip().lower() != "on":
         return None
     url = os.environ.get("DOORMAN_URL", "").strip()
-    if not url:
-        raise SystemExit(f"{SWITCH_ENV}=on and DOORMAN_URL is not set")
+    if not url.startswith("https://"):
+        raise SystemExit(f"{SWITCH_ENV}=on and DOORMAN_URL is no https:// address")
     state = os.environ.get("JARVIS_DOORMAN_STATE", str(KB / "reach" / "jarvis-doorman.json"))
     return {"url": url, "state": state}
 
@@ -91,7 +93,9 @@ def act(entry: Mapping[str, Any], kept: dict[str, Any], answer: Answer) -> str |
     (a task filed, an emoji). Anything raised leaves the entry untaken."""
     kind, text = entry.get("kind"), str(entry.get("text") or "")
     if kind == "task":
-        answer(text, matrix.identity_of(entry["id"]), earlier(entry, kept), False)
+        said = answer(text, matrix.identity_of(entry["id"]), earlier(entry, kept), False)
+        if not said.startswith(FILED):
+            return said  # not filed: he is told why, and no tick says it was
         first = entry.get("replaces")
         if isinstance(first, str) and first:
             wordings = kept.setdefault("wordings", {})
@@ -135,15 +139,17 @@ def one_pass(door: doorman.Door, kept: dict[str, Any], path: Path, answer: Answe
 def loop(answer: Answer, *, forever: bool = True,
          door: doorman.Door | None = None) -> None:
     """Read doorman for as long as the process runs. A door that does not answer is waited
-    for; a fault is said in the log and never stops jarvis."""
+    for; a fault is said in the log and never stops jarvis, nor this reading: a key the
+    keyring will not give now (SystemExit, core.llm.secret) is asked for again, for a
+    thread drops a SystemExit without a word."""
     there = configured()
     if there is None:
         return
     path = Path(there["state"])
-    door = door or doorman.Door(there["url"], secret(KEY_NAME), timeout=20.0)
     log.info("Reading doorman at %s", there["url"])
     while True:
         try:
+            door = door or doorman.Door(there["url"], secret(KEY_NAME), timeout=20.0)
             kept = matrix.load(path)
             one_pass(door, kept, path, answer)
         except doorman.Unwell as unwell:
@@ -151,8 +157,9 @@ def loop(answer: Answer, *, forever: bool = True,
             if not forever:
                 raise
             time.sleep(AGAIN_S)
-        except Exception:
-            log.exception("Doorman: stopped; trying again in %.0fs", AGAIN_S)
+        except (Exception, SystemExit) as fault:
+            log.error("Doorman: stopped (%s: %s); trying again in %.0fs",
+                      type(fault).__name__, str(fault)[:300], AGAIN_S, exc_info=True)
             if not forever:
                 raise
             time.sleep(AGAIN_S)

@@ -313,3 +313,61 @@ def test_the_digest_goes_to_doorman_only_when_the_box_switches_it_on(
     monkeypatch.setenv("DIGEST_DOORMAN", "on")
     assert digest.hand_over("list") == (True, "up") and posted == ["list"]
 
+
+
+def test_a_task_the_task_list_will_not_file_is_told_why_and_not_ticked(
+    door: Door, path: Path
+) -> None:
+    door.his("$blank", "task", "   ")
+    run(door, path)
+    assert open_tasks() == []
+    [(name, said)] = door.taken
+    assert name == "$blank" and said is not None and not said.startswith(tasks_door.FILED)
+
+
+def test_the_task_lists_words_for_a_filed_task_are_what_it_says_of_one() -> None:
+    """FILED is read off what tasks.commands.add says: held to it, both ways in."""
+    assert commands.add(USER, "x", identity="door-1").startswith(tasks_door.FILED)
+    assert commands.add(USER, "x", identity="door-1").startswith(tasks_door.FILED)
+
+
+class Stop(BaseException):
+    """Out of a loop that would go on for ever."""
+
+
+def test_a_key_the_keyring_will_not_give_now_is_asked_for_again(
+    door: Door, path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a thread a SystemExit ends it without a word: it is said, and tried again."""
+    monkeypatch.setenv("JARVIS_DOORMAN", "on")
+    monkeypatch.setenv("DOORMAN_URL", "https://door.example.test:6170")
+    monkeypatch.setenv("JARVIS_DOORMAN_STATE", str(path))
+    keys = iter([SystemExit("the keyring is locked"), "the-key"])
+
+    def secret(name: str) -> str:
+        key = next(keys)
+        if isinstance(key, BaseException):
+            raise key
+        return key
+
+    def inbox(wait: int = 0) -> list[dict[str, Any]]:
+        raise Stop
+
+    monkeypatch.setattr(tasks_door, "secret", secret)
+    monkeypatch.setattr(tasks_door.doorman, "Door", lambda url, key, timeout: door)
+    monkeypatch.setattr(door, "inbox", inbox)
+    slept: list[float] = []
+    monkeypatch.setattr(tasks_door.time, "sleep", slept.append)
+    with pytest.raises(Stop):  # the second look reached the door
+        tasks_door.loop(ANSWER)
+    assert slept == [tasks_door.AGAIN_S]
+    assert "the keyring is locked" in caplog.text
+
+
+def test_a_door_named_without_https_is_said_at_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_DOORMAN", "on")
+    monkeypatch.setenv("DOORMAN_URL", "http://door.example.test:6170")
+    with pytest.raises(SystemExit):
+        tasks_door.configured()
