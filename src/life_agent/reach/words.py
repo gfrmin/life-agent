@@ -90,8 +90,8 @@ class HandBackError(Exception):
 CUT = "\n[cut]"
 # respond(his words, the task's identity, the keeper's line on what they were about, the
 # identities his earlier wordings of the same message were answered under: none when these
-# words replace nothing)
-Respond = Callable[[str, str, "str | None", "tuple[str, ...]"], str]
+# words replace nothing; whether he wrote it in answer to a message of the room's)
+Respond = Callable[[str, str, "str | None", "tuple[str, ...]", bool], str]
 
 
 def agent(account: str) -> contract.Agent:
@@ -183,6 +183,17 @@ def earlier_wordings(heard: contract.Said, read: Mapping[str, object]) -> tuple[
     return tuple(matrix.identity_of(event) for event in events)
 
 
+def is_reply(heard: contract.Said, read: Mapping[str, object]) -> bool:
+    """Whether he wrote these words in answer to a message, as the door itself shows his
+    event: never by the keeper's line on what they were about (`about`), which may be filed
+    and never acted on (contract.said). A change of wording is what the message it changes
+    was: an edit names no message it answers. An event that cannot be read is taken for a
+    reply: it is told so, where taken for free words it would be filed as a task."""
+    event = read.get("first" if heard.replaces else "said")
+    words = contract.spoken(event.get("content")) if isinstance(event, Mapping) else None
+    return words is None or bool(words.answers)
+
+
 def passed_on(events: list[Mapping[str, Any]], keeper: str) -> list[tuple[str, Any, int]]:
     """(the keeper's event, what it says he said, when the door took it, in milliseconds)
     for each thing the keeper passed on, in order. Only the keeper passes his words on:
@@ -224,19 +235,22 @@ def judge(
 
 def answer_to(
     verdict: str, heard: contract.Said, facts: Mapping[str, object], respond: Respond,
-    earlier: tuple[str, ...] = (),
+    earlier: tuple[str, ...] = (), reply: bool = False,
 ) -> str | None:
     """What he is told about one thing he said, or None when nothing is said: words that
     hold are answered as jarvis answers; words that cannot be checked are said to be so;
     a reaction, and words he took back, changed, or was answered for before, get no line.
-    `earlier` is what his earlier wordings of the same message were answered under."""
+    `earlier` is what his earlier wordings of the same message were answered under, `reply`
+    whether he wrote it in answer to a message."""
     if verdict in ("no", "late"):
         return UNCHECKED if heard.kind == "words" else None
     if verdict != "record" or heard.kind != "words":
         return None
     about = facts.get("keeper_says_about")
     identity = matrix.identity_of(heard.event)
-    return respond(heard.text, identity, about if isinstance(about, str) else None, earlier)
+    return respond(
+        heard.text, identity, about if isinstance(about, str) else None, earlier, reply
+    )
 
 
 def _deliver(
@@ -282,7 +296,10 @@ def _settle(
         )
         log.info("Door words %s: %s%s", heard.event, verdict, f" ({why})" if why else "")
         try:
-            answer = answer_to(verdict, heard, facts, respond, earlier_wordings(heard, read))
+            answer = answer_to(
+                verdict, heard, facts, respond, earlier_wordings(heard, read),
+                is_reply(heard, read),
+            )
         except HandBackError:
             log.info("Door words %s: not jarvis's work, handed back", heard.event)
             answer, kept["owed_said"] = None, {"to": heard.event, "pass": True}
