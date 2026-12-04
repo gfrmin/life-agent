@@ -29,7 +29,8 @@ def _hermetic_reach(monkeypatch: pytest.MonkeyPatch) -> None:
     names one: a developer's shell or a box's env must not decide which channel a test
     exercises (gfrmin/ops#274, win B3)."""
     for name in ("TELEGRAM_REACH", "DOOR_URL", "DOOR_SERVER", "DOOR_ACCOUNT",
-                 "JARVIS_DOOR_ACCOUNT", "JARVIS_DOOR_OWNER"):
+                 "JARVIS_DOOR_ACCOUNT", "JARVIS_DOOR_OWNER", "JARVIS_DOOR_PASSES",
+                 "JARVIS_DOOR_VERBATIM"):
         monkeypatch.delenv(name, raising=False)
 
 

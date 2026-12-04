@@ -54,6 +54,23 @@ HANDED_BACK = frozenset({"chat"})  # the intents handed back from the door room
 
 def passes() -> bool:
     return os.environ.get(PASSES_ENV, "").strip().lower() == "on"
+
+
+# "on": in the door room no model reads his words. What he writes there that is no reply is
+# one new task, word for word ("delete 5" is a task of that name); a reply that reaches
+# jarvis (to the morning list, to an answer of jarvis's) is "done N" or "later N" and
+# nothing else. His rulings of 2026-12-03 and 2026-12-04 (gfrmin/ops#274): the door is a
+# switchboard, and dealing with tasks is not its business.
+VERBATIM_ENV = "JARVIS_DOOR_VERBATIM"
+ONLY_THESE = (
+    "As a reply I only take \"done 3\" or \"later 3\". To add a task, write it on its own."
+)
+
+
+def verbatim() -> bool:
+    return os.environ.get(VERBATIM_ENV, "").strip().lower() == "on"
+
+
 POLL_TIMEOUT = 30
 
 # The canonical intent vocabulary: one table, three
@@ -366,14 +383,22 @@ _ONE_AT_A_TIME = threading.Lock()
 def respond(
     text: str, user_id: int, typing: Callable[[], None] = lambda: None,
     identity: str | None = None, *, about: str | None = None, shared: bool = False,
-    earlier: Sequence[str] = (),
+    earlier: Sequence[str] = (), reply: bool = False,
 ) -> str:
     """The reply to one message of the owner's, whichever transport carried it. The model
     is asked about his words alone: `about` (the door keeper's line) never reaches it.
     In the door room (`shared`) a bare verdict grades nothing: the answer it would grade
-    was given somewhere else."""
+    was given somewhere else; and with `verbatim()` no model is asked at all. `reply`: he
+    wrote it in answer to a message there, as the door itself shows it (reach/words.py)."""
     global LAST_DECISION_ID
     with _ONE_AT_A_TIME:
+        if shared and verbatim():
+            if not reply:
+                one_line = " ".join(text.split())  # his words, on the one line a task has
+                return handle_action({"action": "add", "text": one_line}, user_id, identity,
+                                     shared=True, earlier=earlier)
+            numbered = quick_command(text)
+            return handle_action(numbered, user_id, identity, shared=True) if numbered else ONLY_THESE
         # A bare one-bit verdict binds to the last know-mode answer without a model
         # round-trip (deterministic, reaction-loop economics). With no pending answer it
         # falls through to the ordinary NLU.
@@ -403,7 +428,7 @@ def respond(
 
 def door_reply(
     text: str, identity: str, user_id: int, about: str | None = None, shared: bool = False,
-    earlier: Sequence[str] = (),
+    earlier: Sequence[str] = (), reply: bool = False,
 ) -> str:
     """`respond` for the door's room: a fault is said in the room, and the room goes on.
 
@@ -413,7 +438,8 @@ def door_reply(
     A stop is not a fault: SIGTERM's handler exits 0, and that goes on up."""
     try:
         return respond(
-            text, user_id, identity=identity, about=about, shared=shared, earlier=earlier
+            text, user_id, identity=identity, about=about, shared=shared, earlier=earlier,
+            reply=reply,
         )
     except words.HandBackError:
         raise  # not jarvis's work: words.py hands it back to the keeper
@@ -433,8 +459,12 @@ def door_room(
 ) -> None:
     """One pass over what he said in the door room that the keeper passed on to jarvis
     (reach/words.py), answered as `door_reply` answers, for a room other agents read."""
-    def said(text: str, identity: str, about: str | None, earlier: tuple[str, ...]) -> str:
-        return door_reply(text, identity, user_id, about, shared=True, earlier=earlier)
+    def said(
+        text: str, identity: str, about: str | None, earlier: tuple[str, ...], reply: bool
+    ) -> str:
+        return door_reply(
+            text, identity, user_id, about, shared=True, earlier=earlier, reply=reply
+        )
 
     words.one_pass(ask, token, there, kept, said, clock())
 

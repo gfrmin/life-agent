@@ -183,7 +183,9 @@ Seen = list[tuple[str, str, str | None, tuple[str, ...]]]
 
 
 def echo(seen: Seen) -> words.Respond:
-    def respond(text: str, identity: str, about: str | None, earlier: tuple[str, ...]) -> str:
+    def respond(
+        text: str, identity: str, about: str | None, earlier: tuple[str, ...], reply: bool
+    ) -> str:
         seen.append((text, identity, about, earlier))
         return f"you said {text}"
     return respond
@@ -782,7 +784,7 @@ def test_one_pass_of_the_door_room_from_jarvis_binds_the_owner_and_says_it_is_sh
     door = Door(typed(REMIND), passed("$k1", "$his", REMIND, about="T-1 · Today"))
     jarvis.door_room(door.ask, "tok", there, rooms_known(), user_id=USER, clock=SOON)
     assert given == [((REMIND, matrix.identity_of("$his"), USER, "T-1 · Today"),
-                      {"shared": True, "earlier": ()})]
+                      {"shared": True, "earlier": (), "reply": False})]
 
 
 def test_what_the_keeper_passes_on_a_second_time_is_answered_once(there: dict[str, str]) -> None:
@@ -815,7 +817,9 @@ def test_a_sync_waits_on_the_hand_in_room_once_jarvis_has_one(there: dict[str, s
 
 
 def handing_back(seen: Seen) -> words.Respond:
-    def respond(text: str, identity: str, about: str | None, earlier: tuple[str, ...]) -> str:
+    def respond(
+        text: str, identity: str, about: str | None, earlier: tuple[str, ...], reply: bool
+    ) -> str:
         seen.append((text, identity, about, earlier))
         raise words.HandBackError
     return respond
@@ -850,3 +854,127 @@ def test_a_hand_back_the_door_could_not_take_is_handed_back_when_it_is_back(
     door.down = None
     assert words.one_pass(door.ask, "tok", there, kept, handing_back(seen), 1000.0) == 0
     assert len(seen) == 1 and [kind for _, kind, _ in door.sent] == [contract.PASS_EVENT]
+
+
+# --- the switchboard (JARVIS_DOOR_VERBATIM): no model reads what he says in the door room ---
+
+
+@pytest.fixture
+def verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVIS_DOOR_VERBATIM", "on")
+
+    def asked(message: str) -> dict[str, Any]:
+        raise AssertionError(f"a model was asked about {message!r}")
+
+    monkeypatch.setattr(jarvis, "parse_intent", asked)
+
+
+def door_pass(there: dict[str, str], kept: dict[str, Any], *events: dict[str, Any]) -> list[str]:
+    """One pass of the door room; what he was told, in order."""
+    door = Door(*events)
+    jarvis.door_room(door.ask, "tok", there, kept, user_id=USER, clock=SOON)
+    return [reply["text"] for reply in door.replies()]
+
+
+def replied(body: str, to: str = "$list", event_id: str = "$his") -> dict[str, Any]:
+    return typed(body, event_id, **{"m.in_reply_to": {"event_id": to}})
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["buy milk", "what's up?", "delete 5", "done 1", "later 1", "show inbox", "yes", "wrong"],
+)
+def test_what_is_no_reply_is_one_new_task_word_for_word(
+    there: dict[str, str], verbatim: None, body: str
+) -> None:
+    commands.add(USER, "Finish me")
+    said = door_pass(there, rooms_known(), typed(body), passed("$k1", "$his", body))
+    assert said == [f"Added [2] {body} to #inbox"]
+    assert "Finish me" in store.get_tasks(USER) and body in store.get_tasks(USER)
+
+
+def test_the_keepers_line_is_not_filed_with_his_words(
+    there: dict[str, str], verbatim: None
+) -> None:
+    said = door_pass(there, rooms_known(), typed("buy it"),
+                     passed("$k1", "$his", "buy it", about="T-1 · Today"))
+    assert said == ["Added [1] buy it to #inbox"]
+
+
+def test_a_task_has_one_line(there: dict[str, str], verbatim: None) -> None:
+    body = "call rob\n  about the van\n"
+    said = door_pass(there, rooms_known(), typed(body), passed("$k1", "$his", body.strip()))
+    assert said == ["Added [1] call rob about the van to #inbox"]
+
+
+def test_a_reply_is_done_or_later_by_number(there: dict[str, str], verbatim: None) -> None:
+    commands.add(USER, "Finish me")
+    commands.add(USER, "Put me off", is_today=True)
+    assert door_pass(there, rooms_known(), replied("done 1"),
+                     passed("$k1", "$his", "done 1")) == ["Completed: Finish me"]
+    (said,) = door_pass(there, rooms_known(), replied("Later #2", event_id="$b"),
+                        passed("$k2", "$b", "Later #2"))
+    assert "Put me off" in said and "Finish me" not in store.get_tasks(USER)
+
+
+@pytest.mark.parametrize("body", ["buy milk", "delete 1", "done", "done 1 and 2", "what's this?"])
+def test_any_other_reply_is_told_what_is_taken_and_makes_no_task(
+    there: dict[str, str], verbatim: None, body: str
+) -> None:
+    commands.add(USER, "Finish me")
+    said = door_pass(there, rooms_known(), replied(body), passed("$k1", "$his", body))
+    assert said == [jarvis.ONLY_THESE]
+    assert store.get_tasks(USER).count("[") == 1 and "Finish me" in store.get_tasks(USER)
+
+
+def test_the_door_says_what_is_a_reply_and_never_the_keepers_line(
+    there: dict[str, str], verbatim: None
+) -> None:
+    """`about` names a morning list and the event answers nothing: free words. And the
+    reverse: an answer to a message is a reply with no `about` at all."""
+    commands.add(USER, "Finish me")
+    assert door_pass(there, rooms_known(), typed("done 1"),
+                     passed("$k1", "$his", "done 1", about="T-1 · Today")) == [
+        "Added [2] done 1 to #inbox"]
+    assert door_pass(there, rooms_known(), replied("done 1", event_id="$b"),
+                     passed("$k2", "$b", "done 1")) == ["Completed: Finish me"]
+
+
+def test_new_words_for_a_task_take_its_place_word_for_word(
+    there: dict[str, str], verbatim: None
+) -> None:
+    kept = rooms_known()
+    assert door_pass(there, kept, typed("delete 5"), passed("$k1", "$his", "delete 5")) == [
+        "Added [1] delete 5 to #inbox"]
+    said = door_pass(there, kept, typed("delete 5"), edit("delete 50"),
+                     passed("$k1", "$his", "delete 5"),
+                     passed("$k2", "$edit", "delete 50", replaces="$his"))
+    assert said[-1] == "Added [2] delete 50 to #inbox, in place of [1]"
+
+
+def test_new_words_for_a_reply_are_a_reply(there: dict[str, str], verbatim: None) -> None:
+    """An edit names no message it answers: it is what the message it changes was."""
+    commands.add(USER, "Finish me")
+    said = door_pass(there, rooms_known(), replied("what?"), edit("done 1"),
+                     passed("$k2", "$edit", "done 1", replaces="$his"))
+    assert said == ["Completed: Finish me"]
+
+
+def test_an_event_that_cannot_be_read_is_taken_for_a_reply() -> None:
+    heard = contract.said_read(contract.said("$his", "words", "buy milk"))
+    changed = contract.said_read(contract.said("$edit", "words", "buy milk", replaces="$his"))
+    assert heard is not None and changed is not None
+    assert words.is_reply(heard, {}) and words.is_reply(heard, {"said": None})
+    assert words.is_reply(changed, {"said": typed("buy milk")})  # what it changed is not shown
+    assert not words.is_reply(heard, {"said": typed("buy milk")})
+
+
+def test_his_own_room_and_the_switch_off_are_as_before(
+    there: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jarvis, "parse_intent", lambda text: {"action": "chat"})
+    chat = jarvis.handle_action({"action": "chat"}, USER)
+    off = door_pass(there, rooms_known(), typed("what's up?"), passed("$k1", "$his", "what's up?"))
+    assert off == [chat] and not chat.startswith("Added")
+    monkeypatch.setenv("JARVIS_DOOR_VERBATIM", "on")
+    assert jarvis.door_reply("what's up?", "door-x", USER, shared=False) == chat
