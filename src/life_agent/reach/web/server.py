@@ -21,27 +21,42 @@ intra-process write races entirely. Cross-process concurrency with ``jarvis.serv
 ``mail-to-tasks`` is the pre-existing, safe case (the ledger is truth; folds are idempotent under
 WAL).
 
-**No auth.** ``LIFE_AGENT_WEB_HOST`` defaults to ``0.0.0.0`` (owner runs it on a firewalled host,
-reachable from the phone/laptop over Tailscale). The network boundary is the only gate — same
-posture as the bridge. Do not expose this publicly without adding authentication. The owner id is
-never hard-coded: it is resolved at boot from ``JARVIS_USER_ID`` (env / gnome-keyring), like
-jarvis.
+**One address, failing closed.** ``LIFE_AGENT_WEB_HOST`` is the one address it binds, by
+default ``127.0.0.1``. ``0.0.0.0``, ``::`` (any unspecified address) and an empty value are
+refused, and so is an address that cannot be bound: the server exits non-zero rather than serve
+somewhere it was not meant to. There is no login: who can reach that address is the gate.
+
+**Changes only from the page itself.** The page's own origin is ``http://<host>:<port>``, or
+``LIFE_AGENT_WEB_URL`` when it is served under a name (a tailnet name, say). Every request whose
+``Host`` is not that origin's is refused (421), so a name that merely resolves to this address
+reaches nothing. Every POST needs an ``Origin`` exactly equal to it (a missing one and ``null``
+are refused, 403) and a ``Content-Type: application/json`` body, ``{}`` included (else 415), which
+a cross-site form cannot send without the browser asking first. The page's own script sends both
+on every POST. So no other web page open in the owner's browser can change the task list. A GET
+changes nothing and costs nothing (no paid lookup is reachable from one).
+
+The owner id is never hard-coded: it is resolved at boot from ``JARVIS_USER_ID`` (env /
+gnome-keyring), like jarvis.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
+import sys
 import traceback
+from collections.abc import Callable
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from json import JSONDecodeError, dumps, loads
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from life_agent.core import secret
 from life_agent.tasks import commands, store
 
-HOST = os.environ.get("LIFE_AGENT_WEB_HOST", "0.0.0.0")
-PORT = int(os.environ.get("LIFE_AGENT_WEB_PORT", "8797"))  # adjacent to bridge 8798
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8797  # adjacent to bridge 8798
 
 Payload = dict[str, Any]
 _INDEX = Path(__file__).parent / "index.html"
@@ -130,6 +145,55 @@ def _task_action(user_id: int, tid: int, verb: str, p: Payload) -> tuple[int, Pa
     raise WebError(404, f"no action {verb!r} on a task")
 
 
+# --- where it is served, and who may change it ------------------------------------------
+
+def bind_host(value: str | None) -> str:
+    """The one address to bind: ``value``, else the default. Every-address binds and an empty
+    value are refused (ValueError): the page serves one address or none."""
+    host = DEFAULT_HOST if value is None else value.strip()
+    if not host:
+        raise ValueError("LIFE_AGENT_WEB_HOST is empty: name one address")
+    try:
+        unspecified = ipaddress.ip_address(host.strip("[]")).is_unspecified
+    except ValueError:
+        unspecified = False  # a name: bound as the resolver says, or not at all
+    if unspecified:
+        raise ValueError(f"LIFE_AGENT_WEB_HOST={host} binds every address: name one")
+    return host
+
+
+def own_origin(host: str, port: int, url: str | None = None) -> str:
+    """The page's own origin, ``scheme://host[:port]`` in lower case: from ``url`` when it is
+    served under a name, else the bound address and port."""
+    if url:
+        parts = urlsplit(url.strip())
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"LIFE_AGENT_WEB_URL={url!r} is not an http(s) origin")
+        return f"{parts.scheme}://{parts.netloc}".lower()
+    shown = f"[{host}]" if ":" in host else host
+    return f"http://{shown}:{port}".lower()
+
+
+def refused(
+    method: str, header: Callable[[str], str | None], origin: str
+) -> tuple[int, Payload] | None:
+    """Why this request is refused, or None; ``header`` reads one request header. Any
+    request: a ``Host`` other than the page's own (421). A POST: an ``Origin`` other than the
+    page's own, exactly, missing and ``null`` included (403); a body that is not
+    ``application/json`` (415)."""
+    own_host = urlsplit(origin).netloc
+    if (header("Host") or "").strip().lower() != own_host:
+        return 421, {"error": "not this page's address"}
+    if method != "POST":
+        return None
+    if (header("Origin") or "").strip().lower() != origin:
+        return 403, {"error": "changes come only from the page itself"}
+    kind = (header("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if kind != "application/json":
+        return 415, {"error": "a change is sent as application/json"}
+    return None
+
+
 # --- routing ---------------------------------------------------------------------------
 
 def dispatch(user_id: int, method: str, path: str,
@@ -184,11 +248,15 @@ class _Handler(BaseHTTPRequestHandler):
             # A malformed Content-Length must not escape as a traceback (the "a bad request never
             # crashes the loop" contract): a non-numeric header reads as a 0-length body, which
             # dispatch then rejects as a normal 4xx.
+            server = cast("WebServer", self.server)
+            no = refused(method, self.headers.get, server.origin)
+            if no is not None:
+                self._respond(*no)  # nothing read, nothing changed
+                return
             raw_len = self.headers.get("Content-Length") or "0"
             length = int(raw_len) if raw_len.isdigit() else 0
             body = self.rfile.read(length) if length else b""
-            user_id = cast("WebServer", self.server).user_id
-            status, payload = dispatch(user_id, method, self.path, body)
+            status, payload = dispatch(server.user_id, method, self.path, body)
         except Exception:
             # A seam failure (locked/corrupt DB, disk full, …) is logged to the journal for
             # diagnosis and returned as a GENERIC 500 — the raw exception (which may embed the KB
@@ -211,9 +279,13 @@ class WebServer(HTTPServer):
     """Single-threaded by design (see module docstring): connection-per-request over HTTP/1.0, so
     a polling browser never stalls the accept loop and intra-process writes never race."""
 
-    def __init__(self, user_id: int, host: str = HOST, port: int = PORT) -> None:
-        super().__init__((host, port), _Handler)
+    def __init__(self, user_id: int, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
+                 url: str | None = None) -> None:
+        self.origin = own_origin(host, port, url)  # before the bind: a bad URL binds nothing
+        super().__init__((bind_host(host), port), _Handler)
         self.user_id = user_id
+        if not url and port == 0:  # an ephemeral port (tests): the origin names the real one
+            self.origin = own_origin(host, self.server_address[1])
 
 
 def build_user_id() -> int:
@@ -223,9 +295,16 @@ def build_user_id() -> int:
 
 
 def main() -> None:
-    store.init_db()  # idempotent; the read-model normally already exists (jarvis created it)
-    server = WebServer(build_user_id())
-    print(f"life-agent GTD webapp → http://{HOST}:{PORT}")
+    try:
+        host = bind_host(os.environ.get("LIFE_AGENT_WEB_HOST"))
+        port = int(os.environ.get("LIFE_AGENT_WEB_PORT", str(DEFAULT_PORT)))
+        url = os.environ.get("LIFE_AGENT_WEB_URL") or None
+        store.init_db()  # idempotent; the read-model normally already exists (jarvis made it)
+        server = WebServer(build_user_id(), host, port, url)
+    except (ValueError, OSError) as no:  # refused, or an address that cannot be bound
+        print(f"life-agent GTD webapp: not started: {no}", file=sys.stderr)
+        sys.exit(2)
+    print(f"life-agent GTD webapp → {server.origin} (bound {host}:{port})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

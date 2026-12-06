@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from life_agent.reach.web import server as server_module
 from life_agent.reach.web.server import WebServer, dispatch
 from life_agent.tasks import commands, store
 
@@ -249,10 +250,20 @@ def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
         server.server_close()
 
 
-def _http(base: str, method: str, path: str,
-          body: dict[str, Any] | None = None) -> tuple[int, str, Any]:
+def _http(base: str, method: str, path: str, body: dict[str, Any] | None = None,
+          headers: dict[str, str] | None = None) -> tuple[int, str, Any]:
+    """A request as the page's own script makes it: a POST carries the page's origin and a
+    JSON body ({} when it has none). ``headers`` overrides any of them (None drops one)."""
     data = json.dumps(body).encode("utf-8") if body is not None else None
+    sent: dict[str, str | None] = {}
+    if method == "POST":
+        data = data if data is not None else b"{}"
+        sent = {"Origin": base, "Content-Type": "application/json"}
+    sent.update(headers or {})
     req = urllib.request.Request(base + path, data=data, method=method)
+    for name, value in sent.items():
+        if value is not None:
+            req.add_header(name, value)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             raw = resp.read()
@@ -280,7 +291,8 @@ def test_http_add_then_board_roundtrip(live: str) -> None:
 
 
 def test_http_malformed_body_is_400(live: str) -> None:
-    req = urllib.request.Request(live + "/api/tasks", data=b"{bad", method="POST")
+    req = urllib.request.Request(live + "/api/tasks", data=b"{bad", method="POST",
+                                 headers={"Origin": live, "Content-Type": "application/json"})
     try:
         urllib.request.urlopen(req, timeout=5)
         raise AssertionError("expected HTTP 400")
@@ -296,8 +308,150 @@ def test_http_bad_content_length_does_not_crash(live: str) -> None:
 
     u = urlsplit(live)
     sock = socket.create_connection((u.hostname, u.port), timeout=5)
-    sock.sendall(b"POST /api/tasks HTTP/1.0\r\nHost: x\r\nContent-Length: abc\r\n\r\n")
+    own = f"{u.hostname}:{u.port}".encode()
+    sock.sendall(b"POST /api/tasks HTTP/1.0\r\nHost: " + own + b"\r\nOrigin: http://" + own
+                 + b"\r\nContent-Type: application/json\r\nContent-Length: abc\r\n\r\n")
     resp = sock.recv(4096).decode(errors="replace")
     sock.close()
-    assert resp.startswith("HTTP/")  # a real HTTP response, not a dropped connection
+    assert resp.startswith("HTTP/1.0 400")  # a real 4xx past the guard, not a dropped connection
     assert _http(live, "GET", "/ready")[0] == 200  # loop survived
+
+
+# --- only from the page itself (#234) ----------------------------------------------------
+
+def _board_texts(live: str) -> list[str]:
+    board = _http(live, "GET", "/api/board")[2]
+    return sorted(t["text"] for tasks in board["lists"].values() for t in tasks)
+
+
+def _every_post(live: str) -> list[tuple[str, dict[str, Any] | None]]:
+    """Each POST the page makes, against a task that exists."""
+    _http(live, "POST", "/api/tasks", {"text": "the one task"})
+    tid = _http(live, "GET", "/api/board")[2]["lists"]["inbox"][0]["id"]
+    return [
+        ("/api/tasks", {"text": "a planted task"}),
+        ("/api/today/clear", None),
+        (f"/api/tasks/{tid}/today", {"is_today": True}),
+        (f"/api/tasks/{tid}/move", {"list": "next"}),
+        (f"/api/tasks/{tid}/due", {"list": "inbox", "due_date": "2030-01-01"}),
+        (f"/api/tasks/{tid}/complete", None),
+        (f"/api/tasks/{tid}/delete", None),
+    ]
+
+
+@pytest.mark.parametrize(("origin", "status"), [
+    ("http://evil.example.test", 403),  # cross-site
+    ("null", 403),                       # a sandboxed frame, a file:// page
+    (None, 403),                         # no Origin at all
+])
+def test_a_post_not_from_the_page_is_refused_and_changes_nothing(
+    live: str, origin: str | None, status: int
+) -> None:
+    posts = _every_post(live)
+    before = _http(live, "GET", "/api/board")[2]
+    for path, body in posts:
+        got = _http(live, "POST", path, body, headers={"Origin": origin})[0]
+        assert got == status, path
+    assert _http(live, "GET", "/api/board")[2] == before
+
+
+def test_an_origin_that_only_looks_like_the_page_is_refused(live: str) -> None:
+    for near in (live + "/", live.replace("127.0.0.1", "localhost"),
+                 live.replace("http:", "https:"), live + "0"):
+        assert _http(live, "POST", "/api/tasks", {"text": "x"}, headers={"Origin": near})[0] == 403
+    assert _board_texts(live) == []
+
+
+@pytest.mark.parametrize("kind", [
+    "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", None,
+])
+def test_a_post_that_is_not_json_is_refused(live: str, kind: str | None) -> None:
+    status = _http(live, "POST", "/api/tasks", {"text": "x"}, headers={"Content-Type": kind})[0]
+    assert status == 415
+    assert _board_texts(live) == []
+
+
+def test_a_wrong_host_is_refused_for_every_request(live: str) -> None:
+    for method, path in (("GET", "/"), ("GET", "/api/board"), ("POST", "/api/tasks")):
+        got = _http(live, method, path, {"text": "x"} if method == "POST" else None,
+                    headers={"Host": "rebound.example.test:8797"})[0]
+        assert got == 421, (method, path)
+    assert _board_texts(live) == []
+
+
+def test_from_the_page_itself_each_post_works(live: str) -> None:
+    for path, body in _every_post(live):
+        status, _, payload = _http(live, "POST", path, body)
+        assert status == 200, (path, payload)
+    assert _board_texts(live) == ["a planted task"]  # the one task was completed, then deleted
+
+
+def test_the_pages_script_sends_json_on_every_post() -> None:
+    html = (Path(server_module.__file__).parent / "index.html").read_text()
+    assert 'opts.headers["Content-Type"] = "application/json"' in html
+    assert 'method === "POST"' in html
+
+
+def test_under_a_name_the_origin_and_host_are_the_names() -> None:
+    origin = server_module.own_origin("127.0.0.1", 8797, "http://Box.example.test:8797/")
+    assert origin == "http://box.example.test:8797"
+    ok = {"Host": "box.example.test:8797", "Origin": origin, "Content-Type": "application/json"}
+    assert server_module.refused("POST", ok.get, origin) is None
+    assert server_module.refused("GET", {**ok, "Host": "127.0.0.1:8797"}.get, origin) == (
+        421, {"error": "not this page's address"})
+    with pytest.raises(ValueError):
+        server_module.own_origin("127.0.0.1", 8797, "ftp://box.example.test")
+
+
+# --- one address, failing closed ------------------------------------------------------------
+
+def test_the_default_bind_is_loopback() -> None:
+    assert server_module.bind_host(None) == "127.0.0.1"
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "", "  "])
+def test_an_every_address_or_empty_host_is_refused(host: str) -> None:
+    with pytest.raises(ValueError):
+        server_module.bind_host(host)
+    with pytest.raises(ValueError):
+        WebServer(UID, host=host, port=0)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "", "192.0.2.1"])  # the last cannot be bound here
+def test_a_host_it_will_not_or_cannot_bind_stops_the_server_non_zero(
+    host: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LIFE_AGENT_WEB_HOST", host)
+    monkeypatch.setenv("LIFE_AGENT_WEB_PORT", "0")
+    monkeypatch.setattr(server_module, "build_user_id", lambda: UID)
+    def served(self: WebServer) -> None:
+        raise RuntimeError("it served")  # a plain error: never a hang, never a SystemExit
+
+    monkeypatch.setattr(server_module.WebServer, "serve_forever", served)
+    monkeypatch.setattr(server_module.WebServer, "shutdown", lambda self: None)
+    with pytest.raises(SystemExit) as stopped:
+        server_module.main()
+    assert stopped.value.code != 0 and "not started" in capsys.readouterr().err
+
+
+def test_no_get_reaches_a_paid_lookup() -> None:
+    """A GET changes nothing and costs nothing: the page's server imports no model, bridge
+    or ask client, so no GET can reach one."""
+    import ast
+
+    tree = ast.parse(Path(server_module.__file__).read_text())
+    imported = {
+        name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for name in ([a.name for a in node.names]
+                     + ([node.module] if isinstance(node, ast.ImportFrom) and node.module else []))
+    }
+    assert imported <= {
+        "__future__", "annotations", "ipaddress", "os", "sys", "traceback", "collections.abc",
+        "Callable", "functools", "lru_cache", "http.server", "BaseHTTPRequestHandler",
+        "HTTPServer", "json", "JSONDecodeError", "dumps", "loads", "pathlib", "Path", "typing",
+        "Any", "cast", "urllib.parse", "urlsplit", "life_agent.core", "secret",
+        "life_agent.tasks", "commands", "store",
+    }, imported
+
