@@ -1,17 +1,16 @@
 """Jarvis at the door: the owner's task list and questions, in a room of jarvis's own.
 
-The door is a Matrix server the owner reads on his phone (reach/door.py says more). Beside
-the keeper's room, where agents' items are shown, jarvis keeps one room of its own with
-him: he types there, and jarvis answers there. Since the owner moved his agents to the door
-(gfrmin/ops#274, win B3) this room is where jarvis listens; Telegram goes on beside it only
-while the box switches it on (``TELEGRAM_REACH``), and both carry the same replies
-(``jarvis.respond``).
+The door is a Matrix server the owner reads on his phone. Jarvis keeps one room there with
+him: he types there, and jarvis answers there, and nowhere else on that server. Telegram
+goes on beside it only while the box switches it on (``TELEGRAM_REACH``), and both carry
+the same replies (``jarvis.respond``).
 
 Configured entirely by the deploying box; nothing about any particular door is baked in:
 
-- ``DOOR_URL``, ``DOOR_SERVER``  the door, as in reach/door.py
+- ``DOOR_URL``                   the server's base URL as this box reaches it
+- ``DOOR_SERVER``                the server's name, the part after the colon in an id
 - ``JARVIS_DOOR_ACCOUNT``        jarvis's account there (``jarvis``)
-- ``JARVIS_DOOR_OWNER``          the owner's account there (``guy``): the one whose words
+- ``JARVIS_DOOR_OWNER``          the owner's account there: the one whose words
                                  are read, and the one invited
 - the password                   ``DOOR_JARVIS_PASSWORD`` in the env or the keyring
 - ``JARVIS_DOOR_STATE``          where what was read is kept (default beside the task
@@ -39,12 +38,6 @@ If the owner has left it, or declined, he is invited again when jarvis starts.
 What it does not do: a sync answers at most 50 messages since the last one, and one sent
 while jarvis was away beyond that is not read (it is said in the log). A swipe-reply is
 read as a message, without the lines it quotes; an edit is not read.
-
-THE DOOR ROOM is read beside this one, by the same loop (reach/words.py): what he says in
-the one room every agent's items are shown in, and no other agent takes, the door's keeper
-passes on to jarvis. ``DOOR_KEEPER`` names the keeper's account (``keeper``). The loop
-waits on jarvis's hand-in room as well as its own, so that what the keeper passes on is
-read as it comes.
 """
 
 from __future__ import annotations
@@ -54,23 +47,27 @@ import json
 import logging
 import os
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from life_agent.core import secret
 from life_agent.core.config import KB
-from life_agent.reach import door
 
 log = logging.getLogger("jarvis.door")
 
-API = door.API
+API = "/_matrix/client/v3"  # PII-OK — a URL path on the server, not a file path
+# The most of a reply's text the room is sent: characters, and bytes.
+TEXT_CHARS, TEXT_BYTES = 16000, 32000
+_TIMEOUT_S = 20
 ROOM_NAME = "Jarvis"
 DEVICE = "LIFEAGENTJARVIS"  # one device, taken over by each sign-in
 WAIT_MS = 25_000  # how long one sync waits for something to say
 ANSWERED_KEPT = 200  # how many answered message ids are kept against a second answer
-SAID_EVENT = "in.gfrm.door.said"  # what the keeper passes on in jarvis's hand-in room
 
 
 def never_taken(status: int) -> bool:
@@ -80,12 +77,62 @@ def never_taken(status: int) -> bool:
     return 400 <= status < 500 and status not in (401, 408, 429)
 
 NOT_SENT = "That answer could not be sent here: the door refused it. Ask for less?"
-# (status, the answer's JSON or None), as reach/door.py asks
-Ask = door.Ask
+# (status, the answer's JSON or None); status 0 when there was no answer
+Ask = Callable[[str, str, Any, "str | None"], tuple[int, Any]]
 # respond(text, identity) -> the reply: jarvis.respond with the owner's id bound
 Respond = Callable[[str, str], str]
-# beside(ask, token, there, kept): what else is read each pass (the door room's words)
-Beside = Callable[[Ask, str, Mapping[str, str], dict[str, Any]], object]
+
+
+def clean(text: str) -> str:
+    """A reply as the room will take it: line ends, tabs and typed spaces kept, anything
+    else that is not printable made a space, and cut to the limits."""
+    kept = "".join(
+        ch if ch in "\n\t" or ch.isprintable() or unicodedata.category(ch) == "Zs" else " "
+        for ch in text
+    )[:TEXT_CHARS]
+    while len(kept.encode()) > TEXT_BYTES:
+        kept = kept[: len(kept) - 100]
+    return kept
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """An answer that points elsewhere is the answer: it is not followed."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+def asking(base: str, timeout: float = _TIMEOUT_S) -> Ask:
+    """Requests to the server through no proxy, and never on to where an answer points:
+    the sign-in carries the password, and it goes to the server and nowhere else."""
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+
+    def ask(method: str, path: str, body: Any, token: str | None) -> tuple[int, Any]:
+        headers = {"content-type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            request = Request(base + path, data=data, headers=headers, method=method)
+            with opener.open(request, timeout=timeout) as answer:
+                return answer.status, json.loads(answer.read())
+        except HTTPError as refused:
+            try:
+                return refused.code, json.loads(refused.read())
+            except ValueError:
+                return refused.code, None
+        except (OSError, ValueError):
+            return 0, None
+
+    return ask
+
+
+def need(status: int, answer: Any, what: str) -> Any:
+    """The answer, when the server said 200 with an object; else a RuntimeError naming it."""
+    if status != 200 or not isinstance(answer, Mapping):
+        code = answer.get("errcode") if isinstance(answer, Mapping) else None
+        raise RuntimeError(f"the door: {what}: status {status}, {code or 'no error code'}")
+    return answer
 
 
 def configured() -> dict[str, str] | None:
@@ -101,7 +148,6 @@ def configured() -> dict[str, str] | None:
         "account": account,
         "me": f"@{account}:{server}",
         "owner": f"@{owner}:{server}",
-        "keeper": f"@{os.environ.get('DOOR_KEEPER', 'keeper')}:{server}",
         "state": os.environ.get("JARVIS_DOOR_STATE", str(KB / "reach" / "jarvis-door.json")),
     }
 
@@ -127,7 +173,7 @@ def keep(path: Path, kept: Mapping[str, Any]) -> None:
 
 
 def sign_in(ask: Ask, there: Mapping[str, str]) -> str:
-    login = door._need(*ask("POST", f"{API}/login", {
+    login = need(*ask("POST", f"{API}/login", {
         "type": "m.login.password",
         "identifier": {"type": "m.id.user", "user": there["account"]},
         "password": secret("DOOR_JARVIS_PASSWORD"),
@@ -140,7 +186,7 @@ def sign_in(ask: Ask, there: Mapping[str, str]) -> str:
 def room_of(ask: Ask, token: str, there: Mapping[str, str], kept: dict[str, Any]) -> str:
     """Its room with the owner: the one kept, else one it is in by its name, else a new
     one, unencrypted, to which the owner is invited."""
-    rooms = door._need(*ask("GET", f"{API}/joined_rooms", None, token), "rooms")
+    rooms = need(*ask("GET", f"{API}/joined_rooms", None, token), "rooms")
     joined = [str(r) for r in rooms.get("joined_rooms", [])]
     if kept.get("room") in joined:
         return _with_owner(ask, token, there, str(kept["room"]))
@@ -149,7 +195,7 @@ def room_of(ask: Ask, token: str, there: Mapping[str, str], kept: dict[str, Any]
         _, name = ask("GET", f"{state}/m.room.name", None, token)
         if isinstance(name, Mapping) and name.get("name") == ROOM_NAME:
             return _with_owner(ask, token, there, room)
-    made = door._need(*ask("POST", f"{API}/createRoom", {
+    made = need(*ask("POST", f"{API}/createRoom", {
         "name": ROOM_NAME,
         "topic": "Your tasks and questions: type them to Jarvis here.",
         "preset": "private_chat",
@@ -176,14 +222,10 @@ def _with_owner(ask: Ask, token: str, there: Mapping[str, str], room: str) -> st
     return room
 
 
-def _filter(room: str, hand_in: str | None = None) -> str:
-    """What a sync is asked for: the owner's messages in jarvis's room and, once the
-    keeper has made jarvis a hand-in room, what the keeper passes on there. The second is
-    only so that the wait ends when something comes: reach/words.py reads it."""
-    rooms = [room, *([hand_in] if hand_in else [])]
-    kinds = ["m.room.message", *([SAID_EVENT] if hand_in else [])]
+def _filter(room: str) -> str:
+    """What a sync is asked for: the messages in jarvis's room, and nothing else."""
     return json.dumps({
-        "room": {"rooms": rooms, "timeline": {"types": kinds, "limit": 50},
+        "room": {"rooms": [room], "timeline": {"types": ["m.room.message"], "limit": 50},
                  "state": {"types": []}, "ephemeral": {"types": []},
                  "account_data": {"types": []}},
         "presence": {"types": []}, "account_data": {"types": []},
@@ -249,7 +291,7 @@ def reply(ask: Ask, token: str, room: str, event_id: str, text: str) -> int:
     txn = "reply-" + hashlib.sha256(event_id.encode()).hexdigest()[:40]
     sent = f"{API}/rooms/{quote(room, safe='')}/send"  # PII-OK — a URL path on the server
     path = f"{sent}/m.room.message/{txn}"
-    status, _ = ask("PUT", path, {"msgtype": "m.notice", "body": door.clean(text)}, token)
+    status, _ = ask("PUT", path, {"msgtype": "m.notice", "body": clean(text)}, token)
     return status
 
 
@@ -283,12 +325,10 @@ def one_pass(ask: Ask, token: str, there: Mapping[str, str], kept: dict[str, Any
     if kept.get("owed"):  # a reply made and not yet sent: send it, ask nothing again
         _deliver(ask, token, room, kept, path)
     since = kept.get("since")
-    woken_by = kept.get("hand_in")
-    query = {"filter": _filter(room, woken_by if isinstance(woken_by, str) else None),
-             "timeout": str(wait_ms if since else 0)}
+    query = {"filter": _filter(room), "timeout": str(wait_ms if since else 0)}
     if since:
         query["since"] = str(since)
-    answer = door._need(*ask("GET", f"{API}/sync?{urlencode(query)}", None, token), "sync")
+    answer = need(*ask("GET", f"{API}/sync?{urlencode(query)}", None, token), "sync")
     batch = answer.get("next_batch")
     if not isinstance(batch, str):
         raise RuntimeError("the door: sync gave no position to read on from")
@@ -310,20 +350,16 @@ def one_pass(ask: Ask, token: str, there: Mapping[str, str], kept: dict[str, Any
 
 
 def loop(respond: Respond, ask: Ask | None = None, *, forever: bool = True,
-         after_pass: Callable[[], None] = lambda: None,
-         beside: Beside = lambda *_: None) -> None:
+         after_pass: Callable[[], None] = lambda: None) -> None:
     """Sign in, find or make the room, and answer what the owner says there, for as long
     as the process runs. A door that is down is waited for; it never stops Telegram.
-    `beside` runs after each pass with the same sign-in and the same kept file: what he
-    said in the door room (reach/words.py). A fault there is said in the log and never
-    stops or slows jarvis's own room: the next pass tries it again. `after_pass` runs
-    after each pass that read both (jarvis's dead-man beat), and not while the door is
-    down or the door room could not be read, so a door jarvis cannot hear is heard of."""
+    `after_pass` runs after each pass (jarvis's dead-man beat), and not while the door is
+    down, so a door jarvis cannot hear is heard of."""
     there = configured()
     if there is None:
         log.info("No door configured for jarvis: the door is not read")
         return
-    ask = ask or door._asking(there["url"], timeout=WAIT_MS / 1000 + 20)
+    ask = ask or asking(there["url"], timeout=WAIT_MS / 1000 + 20)
     path = Path(there["state"])
     while True:
         try:
@@ -336,12 +372,7 @@ def loop(respond: Respond, ask: Ask | None = None, *, forever: bool = True,
             log.info("Reading the door room %s", room)
             while True:
                 one_pass(ask, token, there, kept, respond)
-                try:
-                    beside(ask, token, there, kept)
-                except Exception:
-                    log.exception("The door room was not read this pass; its own room goes on")
-                else:
-                    after_pass()
+                after_pass()
                 if not forever:
                     return
         except Exception:

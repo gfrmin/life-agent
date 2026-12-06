@@ -199,7 +199,7 @@ def test_the_filing_nudge_goes_to_telegram_only_while_it_is_on(
     reach: str | None, nudged: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """gfrmin/ops#274, win B3: with Telegram off the filed task is counted in the morning
-    list at the door, and nothing is sent."""
+    list in the inbox, and nothing is sent."""
     if reach is not None:
         monkeypatch.setenv("TELEGRAM_REACH", reach)
     sent: list[tuple[int, str]] = []

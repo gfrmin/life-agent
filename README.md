@@ -140,8 +140,8 @@ docs/
 | Command | What it does |
 |---|---|
 | `bin/ask-live` | Ask one question. |
-| `bin/jarvis` | Chat bot (GTD + questions), event-sourced: its own Matrix room; what the owner says in the door's one room that no other agent takes (it lands in his tasks); and Telegram while `TELEGRAM_REACH=on`. |
-| `bin/daily-digest` | Morning brief; systemd timer with a dead-man check. |
+| `bin/jarvis` | Chat bot (GTD + questions), event-sourced: its own Matrix room, and Telegram while `TELEGRAM_REACH=on`. |
+| `bin/daily-digest` | Morning brief, told to the owner's inbox (gfrmin/inbox-protocol) as one tell; systemd timer with a dead-man check. |
 | `make check` / `make score` | Tests; the scoreboard. |
 
 ## Contributing

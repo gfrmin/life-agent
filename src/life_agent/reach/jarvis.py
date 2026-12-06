@@ -6,12 +6,9 @@ the intent to ``life_agent.tasks`` (the event-sourced commands + read-model), an
 reply back over the transport that carried the message. "Jarvis" is the persona/voice; the
 GTD lives in the brain. Run as the systemd service: ``python -m life_agent.reach.jarvis``.
 
-Where it listens: the door's Jarvis room (``reach/matrix.py``), and the door room itself
-for what he says there that is no other agent's work (``reach/words.py``: jarvis is the
-door's fallback, so what nobody takes lands in his tasks). Telegram is read too only
-while the deploying box switches it on (``TELEGRAM_REACH=on``, reach/telegram.py): the
-owner moved his agents to the door (gfrmin/ops#274, win B3). A box with neither has
-nowhere to listen, and jarvis says so and stops.
+Where it listens: its own room at the door (``reach/matrix.py``), and nowhere else there.
+Telegram is read too only while the deploying box switches it on (``TELEGRAM_REACH=on``,
+reach/telegram.py). A box with neither has nowhere to listen, and jarvis says so and stops.
 """
 
 from __future__ import annotations
@@ -25,14 +22,14 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from life_agent.core import ask_client, secret
-from life_agent.reach import matrix, telegram, words
+from life_agent.reach import matrix, telegram
 from life_agent.tasks import commands, store
 
 logging.basicConfig(
@@ -45,32 +42,6 @@ log = logging.getLogger("jarvis")
 # cloud call per message, keyring-authed via core.llm. Env-overridable for
 # an A/B, defaulting to the repo's dated haiku pin.
 NLU_MODEL = os.environ.get("JARVIS_NLU_MODEL", "claude-haiku-4-5-20251001")
-# "on": in the door room, words that are no task (small talk, several requests, none) are
-# handed back to the door's keeper instead of answered. Only once jarvis is no longer the
-# door's fallback: the keeper refuses a fallback's hand-back (business-ops, the front desk).
-PASSES_ENV = "JARVIS_DOOR_PASSES"
-HANDED_BACK = frozenset({"chat"})  # the intents handed back from the door room
-
-
-def passes() -> bool:
-    return os.environ.get(PASSES_ENV, "").strip().lower() == "on"
-
-
-# "on": in the door room no model reads his words. What he writes there that is no reply is
-# one new task, word for word ("delete 5" is a task of that name); a reply that reaches
-# jarvis (to the morning list, to an answer of jarvis's) is "done N" or "later N" and
-# nothing else. His rulings of 2026-12-03 and 2026-12-04 (gfrmin/ops#274): the door is a
-# switchboard, and dealing with tasks is not its business.
-VERBATIM_ENV = "JARVIS_DOOR_VERBATIM"
-ONLY_THESE = (
-    "As a reply I only take \"done 3\" or \"later 3\". To add a task, write it on its own."
-)
-
-
-def verbatim() -> bool:
-    return os.environ.get(VERBATIM_ENV, "").strip().lower() == "on"
-
-
 POLL_TIMEOUT = 30
 
 # The canonical intent vocabulary: one table, three
@@ -129,10 +100,6 @@ LAST_DECISION_ID: str | None = None
 # The one-bit verdict vocabulary (reaction-loop economics: g/b, never prose).
 _VERDICTS = {"g": "good", "good": "good", "👍": "good",
              "b": "bad", "bad": "bad", "👎": "bad"}
-
-# In the door room other agents read what is said: an answer from his documents is not
-# shown there.
-NOT_HERE = "Ask me that in the Jarvis room: answers from your documents are not shown here."
 
 
 def verdict_valence(text: str) -> str | None:
@@ -242,21 +209,13 @@ def parse_intent(message: str) -> dict[str, Any]:
     return parsed
 
 
-def handle_action(
-    parsed: dict[str, Any], user_id: int, identity: str | None = None, *,
-    about: str | None = None, shared: bool = False, earlier: Sequence[str] = (),
-) -> str:
+def handle_action(parsed: dict[str, Any], user_id: int, identity: str | None = None) -> str:
     """Route a parsed intent to the event-sourced GTD; return the human reply.
 
     Writes go through ``tasks.commands`` (which append events + fold the read-model); reads
     go through ``tasks.store`` (the projection). Returns the reply string verbatim.
     ``identity``, when the transport gives one, is the task an "add" makes: a message
-    answered twice adds one task (reach/matrix.py). ``about`` is the door keeper's line on
-    what he said it about (another agent's item): it is filed beside a new task's text,
-    and changes nothing else. ``shared`` is the door room, which other agents read: a
-    question about his documents is not answered there (reach/words.py). ``earlier`` is
-    what his earlier wordings of the same message were answered under: a task made from
-    the new wording takes the place of the task they made.
+    answered twice adds one task (reach/matrix.py).
     """
     action = parsed.get("action", "chat")
 
@@ -264,10 +223,9 @@ def handle_action(
         text = parsed.get("text", "").strip()
         if not text:
             return "I didn't catch what to add. Could you say that again?"
-        text = f"{text} ({about})" if about else text
         return commands.add(
             user_id, text, parsed.get("list", "inbox"), parsed.get("due_date"),
-            identity=identity, replaces=earlier,
+            identity=identity,
         )
 
     if action == "complete":
@@ -330,8 +288,6 @@ def handle_action(
         # life is *know*, whatever transport carried it): the executor read-path answers
         # with citations; the returned decision_id is what the next bare g/b binds to.
         global LAST_DECISION_ID
-        if shared:
-            return NOT_HERE
         q = str(parsed.get("question") or "").strip()
         if not q:
             return "What would you like to know?"
@@ -382,67 +338,42 @@ _ONE_AT_A_TIME = threading.Lock()
 
 def respond(
     text: str, user_id: int, typing: Callable[[], None] = lambda: None,
-    identity: str | None = None, *, about: str | None = None, shared: bool = False,
-    earlier: Sequence[str] = (), reply: bool = False,
+    identity: str | None = None,
 ) -> str:
-    """The reply to one message of the owner's, whichever transport carried it. The model
-    is asked about his words alone: `about` (the door keeper's line) never reaches it.
-    In the door room (`shared`) a bare verdict grades nothing: the answer it would grade
-    was given somewhere else; and with `verbatim()` no model is asked at all. `reply`: he
-    wrote it in answer to a message there, as the door itself shows it (reach/words.py)."""
+    """The reply to one message of the owner's, whichever transport carried it."""
     global LAST_DECISION_ID
     with _ONE_AT_A_TIME:
-        if shared and verbatim():
-            if not reply:
-                one_line = " ".join(text.split())  # his words, on the one line a task has
-                return handle_action({"action": "add", "text": one_line}, user_id, identity,
-                                     shared=True, earlier=earlier)
-            numbered = quick_command(text)
-            return handle_action(numbered, user_id, identity, shared=True) if numbered else ONLY_THESE
         # A bare one-bit verdict binds to the last know-mode answer without a model
         # round-trip (deterministic, reaction-loop economics). With no pending answer it
         # falls through to the ordinary NLU.
         valence = verdict_valence(text)
-        if valence and LAST_DECISION_ID and not shared:
+        if valence and LAST_DECISION_ID:
             answer = ask_client.react(LAST_DECISION_ID, valence)
             LAST_DECISION_ID = None
             return answer
         quick = quick_command(text)
         if quick:  # a task by its number: no model is asked
-            return handle_action(quick, user_id, identity, about=about, shared=shared)
+            return handle_action(quick, user_id, identity)
         typing()
         try:
             parsed = parse_intent(text)
         except NotOneRequestError as odd:
             log.warning("Not parsed as one request: %s", odd)
-            if shared and passes():
-                raise words.HandBackError from odd
             return SEVERAL_AT_ONCE if odd.several else NOT_A_REQUEST
         log.info("Parsed: %s", parsed.get("action", "unknown"))
-        if shared and passes() and parsed.get("action", "chat") in HANDED_BACK:
-            raise words.HandBackError
-        return handle_action(
-            parsed, user_id, identity, about=about, shared=shared, earlier=earlier
-        )
+        return handle_action(parsed, user_id, identity)
 
 
-def door_reply(
-    text: str, identity: str, user_id: int, about: str | None = None, shared: bool = False,
-    earlier: Sequence[str] = (), reply: bool = False,
-) -> str:
-    """`respond` for the door's room: a fault is said in the room, and the room goes on.
+def door_reply(text: str, identity: str, user_id: int) -> str:
+    """`respond` for jarvis's room at the door: a fault is said in the room, and the room
+    goes on.
 
     A fault raised as SystemExit is a fault too (core.llm turns a refusal of the model's
     API into one, as does a secret that cannot be found): let through, it would stop
     jarvis, and a refusal that lasts would stop it again on every restart, a deaf room.
     A stop is not a fault: SIGTERM's handler exits 0, and that goes on up."""
     try:
-        return respond(
-            text, user_id, identity=identity, about=about, shared=shared, earlier=earlier,
-            reply=reply,
-        )
-    except words.HandBackError:
-        raise  # not jarvis's work: words.py hands it back to the keeper
+        return respond(text, user_id, identity=identity)
     except SystemExit as stop:
         if stop.code in (None, 0):
             raise
@@ -451,22 +382,6 @@ def door_reply(
     except Exception:
         log.exception("Error processing a door message")
         return "Something went wrong. Try again?"
-
-
-def door_room(
-    ask: matrix.Ask, token: str, there: Mapping[str, str], kept: dict[str, Any], *,
-    user_id: int, clock: Callable[[], float] = time.time,
-) -> None:
-    """One pass over what he said in the door room that the keeper passed on to jarvis
-    (reach/words.py), answered as `door_reply` answers, for a room other agents read."""
-    def said(
-        text: str, identity: str, about: str | None, earlier: tuple[str, ...], reply: bool
-    ) -> str:
-        return door_reply(
-            text, identity, user_id, about, shared=True, earlier=earlier, reply=reply
-        )
-
-    words.one_pass(ask, token, there, kept, said, clock())
 
 
 def poll_loop() -> None:
@@ -516,15 +431,13 @@ def main() -> None:
     store.init_db()
     user_id = _user_id()
     answer = functools.partial(door_reply, user_id=user_id)
-    beside = functools.partial(door_room, user_id=user_id)
     if not on_telegram:
         # the door alone, in the foreground: its passes are what the dead-man hears
-        matrix.loop(answer, after_pass=_heartbeat, beside=beside)
+        matrix.loop(answer, after_pass=_heartbeat)
         return
     if at_door:
-        # the door's room beside Telegram, in the same process: one store, one lock
-        threading.Thread(target=matrix.loop, args=(answer,), kwargs={"beside": beside},
-                         name="door", daemon=True).start()
+        # its room at the door beside Telegram, in the same process: one store, one lock
+        threading.Thread(target=matrix.loop, args=(answer,), name="door", daemon=True).start()
     poll_loop()
 
 

@@ -4,9 +4,8 @@ Knows only the Telegram Bot API: it has no idea what a task or a GTD list is. Th
 read lazily (env or gnome-keyring via ``life_agent.core.secret``) so importing this module is
 side-effect-free and testable.
 
-SWITCHED OFF BY DEFAULT. The owner moved his agents to the door (gfrmin/ops#274, win B3):
-jarvis, the morning digest and the email-to-tasks nudge use Telegram only while the
-deploying box sets ``TELEGRAM_REACH=on``. That one line is the way back.
+SWITCHED OFF BY DEFAULT. Jarvis, the morning digest and the email-to-tasks nudge use
+Telegram only while the deploying box sets ``TELEGRAM_REACH=on``.
 """
 
 from __future__ import annotations
