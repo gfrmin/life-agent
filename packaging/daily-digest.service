@@ -6,8 +6,9 @@
 #   ln -s "$PWD/packaging/daily-digest.timer"   ~/.config/systemd/user/daily-digest.timer
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now daily-digest.timer
-# The owner id + transport token resolve from gnome-keyring at runtime (bin/daily-digest);
-# nothing sensitive lives in this file. ExecStart assumes the repo is at %h/git/life-agent.
+# The owner id resolves from gnome-keyring at runtime (bin/daily-digest). Where the list
+# goes is the deployment's drop-in: INBOX_URL, and the inbox token as the systemd credential
+# inbox_token (LoadCredentialEncrypted=inbox_token). Nothing sensitive lives in this file. ExecStart assumes the repo is at %h/git/life-agent.
 [Unit]
 Description=life-agent daily GTD digest
 

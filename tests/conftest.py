@@ -25,12 +25,11 @@ def _hermetic_gtd_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.fixture(autouse=True)
 def _hermetic_reach(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Telegram is off unless a test switches it on, and no door is named unless a test
-    names one: a developer's shell or a box's env must not decide which channel a test
-    exercises (gfrmin/ops#274, win B3)."""
-    for name in ("TELEGRAM_REACH", "DOOR_URL", "DOOR_SERVER", "DOOR_ACCOUNT",
-                 "JARVIS_DOOR_ACCOUNT", "JARVIS_DOOR_OWNER", "JARVIS_DOOR_PASSES",
-                 "JARVIS_DOOR_VERBATIM"):
+    """Telegram is off unless a test switches it on, and no door or inbox is named unless
+    a test names one: a developer's shell or a box's env must not decide which channel a
+    test exercises, nor send to a live inbox."""
+    for name in ("TELEGRAM_REACH", "DOOR_URL", "DOOR_SERVER", "JARVIS_DOOR_ACCOUNT",
+                 "JARVIS_DOOR_OWNER", "INBOX_URL", "CREDENTIALS_DIRECTORY"):
         monkeypatch.delenv(name, raising=False)
 
 

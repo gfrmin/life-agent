@@ -36,6 +36,10 @@ dependencies = [
     # `make sets` fetches ATM-Bench at a pinned revision (scripts/atm_bench/fetch.py).
     # Already present transitively; declared because a documented path now imports it.
     "huggingface-hub>=0.26",
+    # The owner's inbox (gfrmin/inbox-protocol): the morning list goes there as one tell
+    # (reach/inbox.py). Pinned to a tag below; tests/test_reach_inbox.py holds the installed
+    # client file to its sha256.
+    "inbox-protocol",
 ]
 
 [project.scripts]
@@ -62,6 +66,7 @@ build-backend = "hatchling.build"
 
 [tool.uv.sources]
 wald = { git = "https://github.com/gfrmin/wald.git", tag = "v0.2.1" }
+inbox-protocol = { git = "https://github.com/gfrmin/inbox-protocol.git", tag = "v1.1.0" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pkm", "src/life_agent"]
@@ -71,9 +76,7 @@ packages = ["src/pkm", "src/life_agent"]
 line-length = 100
 # r51b 2e: ATM-Bench's evaluator is vendored byte-for-byte at a pinned sha (its SOURCE names the
 # one edit per file); upstream style is not ours to lint.
-# reach/keeper is gfrmin/door's contract and client, copied: tests/test_keeper_copy.py holds
-# each file to that repo's record of it, so it is laid out, and linted, as it is there.
-extend-exclude = ["scripts/atm_bench/vendored", "archive", "src/life_agent/reach/keeper"]
+extend-exclude = ["scripts/atm_bench/vendored", "archive"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF"]
@@ -145,8 +148,6 @@ module = ["atm_bench.vendored.*"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]
-# gfrmin/door's contract and client, copied (tests/test_keeper_copy.py): typed as that repo
-# types them, not to this package's strict gate. Named one by one: a concrete name is what
-# takes precedence over the `life_agent.*` override above.
-module = ["life_agent.reach.keeper.contract", "life_agent.reach.keeper.client"]
-ignore_errors = true
+# gfrmin/inbox-protocol's one-file client ships no py.typed marker.
+module = ["inbox_protocol"]
+ignore_missing_imports = true

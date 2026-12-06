@@ -579,7 +579,7 @@ def test_anything_else_still_goes_to_the_model(monkeypatch: pytest.MonkeyPatch) 
 # --- the morning report fails loudly (#221) ---------------------------------------
 
 
-def test_a_morning_report_that_could_not_be_sent_fails_the_run_after_the_mirror(
+def test_a_morning_report_that_could_not_be_sent_fails_the_run_after_the_inbox(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     commands.add(USER, "A task", is_today=True)
@@ -588,25 +588,26 @@ def test_a_morning_report_that_could_not_be_sent_fails_the_run_after_the_mirror(
     def down(_uid: int, _text: str) -> None:
         raise OSError("telegram unreachable")
 
-    mirrored: list[str] = []
+    told: list[str] = []
     monkeypatch.setenv("TELEGRAM_REACH", "on")
     monkeypatch.setattr(reach_digest.telegram, "send_message", down)
-    monkeypatch.setattr(reach_digest.door, "hand_over",
-                        lambda text: mirrored.append(text) or (True, "handed in"))
+    monkeypatch.setattr(reach_digest.inbox, "hand_over",
+                        lambda text: told.append(text) or (True, "put"))
     with pytest.raises(SystemExit) as stopped:
         reach_digest.main()
     assert stopped.value.code == 1
-    assert len(mirrored) == 1 and "A task" in mirrored[0]  # the door still had its chance
+    assert len(told) == 1 and "A task" in told[0]  # the inbox still had its chance
     assert "Failed to send digest" in capsys.readouterr().err
 
 
-def test_a_morning_report_that_went_ends_well(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_telegram_on_an_inbox_the_box_does_not_name_is_no_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     commands.add(USER, "A task", is_today=True)
     monkeypatch.setenv("JARVIS_USER_ID", str(USER))
     monkeypatch.setenv("TELEGRAM_REACH", "on")
     monkeypatch.setattr(reach_digest.telegram, "send_message", lambda *_: None)
-    monkeypatch.setattr(reach_digest.door, "hand_over", lambda text: (False, "no door configured"))
-    reach_digest.main()  # returns: no SystemExit
+    reach_digest.main()  # returns: no SystemExit, and INBOX_URL is unset (conftest)
 
 
 # --- Telegram off, the door the one place (gfrmin/ops#274, win B3) --------------------
@@ -631,11 +632,9 @@ def _main_of_jarvis(monkeypatch: pytest.MonkeyPatch, *, door: bool) -> list[str]
     monkeypatch.setattr(store, "init_db", lambda: None)
     monkeypatch.setattr(jarvis, "_user_id", lambda: USER)
 
-    def door_loop(respond: Any, *, after_pass: Any = None, beside: Any = None) -> None:
+    def door_loop(respond: Any, *, after_pass: Any = None) -> None:
         started.append("door, beating" if after_pass is jarvis._heartbeat else "door")
         assert respond("done 99", "door-x") == "Task not found."  # the owner's id is bound
-        # the door room is read beside jarvis's own, for the same owner
-        assert beside.func is jarvis.door_room and beside.keywords == {"user_id": USER}
 
     monkeypatch.setattr(jarvis.matrix, "loop", door_loop)
     monkeypatch.setattr(jarvis, "poll_loop", lambda: started.append("telegram"))

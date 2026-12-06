@@ -101,8 +101,8 @@ def _notify(text: str, *, chat_id: int) -> bool:
     """Best-effort Telegram nudge via the reach transport. Never raises.
 
     Only while the box switches Telegram on (``TELEGRAM_REACH``, reach/telegram.py): with
-    it off the owner hears of the filed tasks as the inbox count in his morning list at
-    the door, and nothing is sent. A notify failure (no token configured → ``SystemExit``
+    it off the owner hears of the filed tasks as the GTD inbox count in his morning list in
+    the inbox, and nothing is sent. A notify failure (no token configured → ``SystemExit``
     from ``secret``, or a network hiccup) must not fail the filing, which is the source of
     truth.
     """

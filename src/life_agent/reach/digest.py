@@ -1,8 +1,7 @@
-"""Daily digest — a morning summary over the GTD projection, handed to the door.
+"""Daily digest — a morning summary over the GTD projection, told to the owner's inbox.
 
-The door is where it goes (reach/door.py); Telegram gets it only while the deploying box
-switches Telegram on (reach/telegram.py, ``TELEGRAM_REACH``), and then Telegram is the
-authority and the door a mirror beside it, as before the owner moved to the door.
+The inbox is where it goes, as one tell a day (reach/inbox.py); Telegram gets it too only
+while the deploying box switches Telegram on (reach/telegram.py, ``TELEGRAM_REACH``).
 
 Reads the read-model (``tasks.store``) and speaks in the digest voice; runs from a
 ``systemd --user`` timer (``packaging/daily-digest.timer`` → ``bin/daily-digest``).
@@ -16,7 +15,7 @@ import os
 import sys
 from datetime import UTC, date, datetime, timedelta
 
-from life_agent.reach import door, telegram
+from life_agent.reach import inbox, telegram
 from life_agent.tasks.store import get_db, owner_user_id
 
 # How many #next tasks the digest shows before naming the remainder.
@@ -96,7 +95,7 @@ def build_digest(user_id: int) -> str | None:
     if not any([today_tasks, overdue, due_today, next_tasks, scans]) and inbox_count == 0:
         return None
 
-    lines = ["Good morning! Here's your daily digest:\n"]
+    lines: list[str] = []
     if today_tasks:
         lines.append(SECTIONS["focus"])
         lines += [f"  [{t['id']}] {t['text']}" for t in today_tasks]
@@ -129,29 +128,21 @@ def main() -> None:
     digest = build_digest(user_id)
     if not digest:
         return
-    if not telegram.enabled():
-        # The door is where the morning list goes (gfrmin/ops#274, win B3): a list that did
-        # not reach it is a failed run, so its dead-man goes red and systemd tries again.
-        # The keeper takes the day's id once, so a second try shows nothing twice.
-        handed, said = door.hand_over(digest)
-        print(f"door: {said}", file=sys.stdout if handed else sys.stderr)
-        if not handed:
-            sys.exit(1)
-        return
-    failed = None
-    try:
-        telegram.send_message(user_id, digest)
-    except Exception as e:
-        failed = e
-        print(f"Failed to send digest to {user_id}: {e}", file=sys.stderr)
-    # With Telegram on, the door is a mirror after the authoritative send and independent
-    # of it, as before the move.
-    _, said = door.hand_over(digest)
-    if said != "no door configured":
-        print(f"door: {said}")
-    if failed is not None:
-        # a morning report that did not go is a failed run, so its dead-man goes red
-        # (issue #221): the mirror above still had its chance
+    failed = False
+    if telegram.enabled():
+        try:
+            telegram.send_message(user_id, digest)
+        except Exception as e:
+            failed = True
+            print(f"Failed to send digest to {user_id}: {e}", file=sys.stderr)
+    # The inbox is where the morning list goes: a list that did not reach it is a failed
+    # run, so its dead-man goes red and systemd tries again. The tell's id is made from the
+    # list, so a second try with the same list shows nothing twice. With Telegram on, an
+    # inbox the box does not name is no failure: Telegram carried it.
+    told, said = inbox.hand_over(digest)
+    print(f"inbox: {said}", file=sys.stdout if told else sys.stderr)
+    if failed or not (told or (telegram.enabled() and said == inbox.NOT_CONFIGURED)):
+        # a morning report that did not go is a failed run (issue #221)
         sys.exit(1)
 
 
