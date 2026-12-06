@@ -57,6 +57,7 @@ from life_agent.tasks import commands, store
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8797  # adjacent to bridge 8798
+MAX_BODY = 64 * 1024  # the most a request body may be; more is refused unread (413)
 
 Payload = dict[str, Any]
 _INDEX = Path(__file__).parent / "index.html"
@@ -255,6 +256,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             raw_len = self.headers.get("Content-Length") or "0"
             length = int(raw_len) if raw_len.isdigit() else 0
+            if length > MAX_BODY:
+                self._respond(413, {"error": f"a body is at most {MAX_BODY} bytes"})
+                return
             body = self.rfile.read(length) if length else b""
             status, payload = dispatch(server.user_id, method, self.path, body)
         except Exception:
@@ -283,6 +287,11 @@ class WebServer(HTTPServer):
                  url: str | None = None) -> None:
         self.origin = own_origin(host, port, url)  # before the bind: a bad URL binds nothing
         super().__init__((bind_host(host), port), _Handler)
+        if ipaddress.ip_address(str(self.server_address[0])).is_unspecified:
+            # "0", "0x0", "000.0.0.0" or a name that resolves so: not a literal bind_host knows,
+            # and every address all the same. Closed, never served.
+            self.server_close()
+            raise ValueError(f"LIFE_AGENT_WEB_HOST={host} bound every address: name one")
         self.user_id = user_id
         if not url and port == 0:  # an ephemeral port (tests): the origin names the real one
             self.origin = own_origin(host, self.server_address[1])

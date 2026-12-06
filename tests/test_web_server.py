@@ -409,15 +409,21 @@ def test_the_default_bind_is_loopback() -> None:
     assert server_module.bind_host(None) == "127.0.0.1"
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "", "  "])
+@pytest.mark.parametrize(
+    "host", ["0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "", "  ", "0", "0x0", "000.0.0.0"]
+)
 def test_an_every_address_or_empty_host_is_refused(host: str) -> None:
-    with pytest.raises(ValueError):
-        server_module.bind_host(host)
+    """Literal ones before the bind (bind_host), and those no literal names ("0", "0x0") by
+    the address actually bound: the server never comes up on every address."""
+    if host.strip() in ("", "0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0"):
+        with pytest.raises(ValueError):
+            server_module.bind_host(host)
     with pytest.raises(ValueError):
         WebServer(UID, host=host, port=0)
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "", "192.0.2.1"])  # the last cannot be bound here
+# "0" binds every address though no literal says so; 192.0.2.1 cannot be bound here
+@pytest.mark.parametrize("host", ["0.0.0.0", "", "0", "192.0.2.1"])
 def test_a_host_it_will_not_or_cannot_bind_stops_the_server_non_zero(
     host: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -454,4 +460,11 @@ def test_no_get_reaches_a_paid_lookup() -> None:
         "Any", "cast", "urllib.parse", "urlsplit", "life_agent.core", "secret",
         "life_agent.tasks", "commands", "store",
     }, imported
+
+
+def test_a_body_over_the_cap_is_refused_unread(live: str) -> None:
+    big = {"text": "x" * (server_module.MAX_BODY + 1)}
+    assert _http(live, "POST", "/api/tasks", big)[0] == 413
+    assert _board_texts(live) == []
+    assert _http(live, "POST", "/api/tasks", {"text": "x" * 1000})[0] == 200  # under it, taken
 
