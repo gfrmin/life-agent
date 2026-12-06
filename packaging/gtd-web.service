@@ -12,6 +12,9 @@
 # and a deployment that hit exactly that failure worked around it by inlining the id into its
 # own copy of this unit — which then drifted from this one for a month. ExecStart below assumes
 # the repo is at %h/git/life-agent — edit it if the repo lives elsewhere.
+# It binds 127.0.0.1:8797 unless the deployment's drop-in names one other address
+# (LIFE_AGENT_WEB_HOST; 0.0.0.0 and :: are refused and the unit fails), and the name the page is
+# opened by when that is not the address (LIFE_AGENT_WEB_URL): any other Host is refused (421).
 [Unit]
 Description=life-agent GTD webapp
 # network-online (not network.target, which says nothing about addresses), matching
