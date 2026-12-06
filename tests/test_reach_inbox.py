@@ -25,27 +25,41 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 class Stub:
-    """An inbox that is a dict of items, and a list of what it was asked."""
+    """An inbox as the protocol has it: an id's content never changes (409), a closed id
+    stays closed and its state is the answer to a put, and only open or answered items
+    are listed. And a list of what it was asked."""
+
+    CLOSED = frozenset({"taken", "seen", "withdrawn", "expired"})
 
     def __init__(self, showing: dict[str, str] | None = None) -> None:
         self.items_put: dict[str, dict[str, Any]] = {}
-        self.showing = dict(showing or {})
+        self.state: dict[str, str] = dict(showing or {})
         self.asked: list[tuple[str, str]] = []
+
+    @property
+    def showing(self) -> dict[str, str]:
+        return {n: st for n, st in self.state.items() if st not in self.CLOSED}
 
     def put(self, name: str, item: Any) -> str:
         self.asked.append(("put", name))
-        inbox_protocol.checked(item)  # an item the inbox would refuse fails the test
-        self.items_put[name] = dict(item)
-        self.showing[name] = "open"
-        return "open"
+        sent = inbox_protocol.checked(item)  # an item the inbox would refuse fails the test
+        if name in self.items_put and self.items_put[name] != sent:
+            raise inbox_protocol.Refused(409, "other content", self.state[name])
+        if name not in self.state:
+            self.items_put[name], self.state[name] = sent, "open"
+        return self.state[name]
 
     def items(self) -> dict[str, str]:
         self.asked.append(("items", ""))
-        return dict(self.showing)
+        return self.showing
 
     def withdraw(self, name: str) -> str | None:
         self.asked.append(("withdraw", name))
-        return "withdrawn" if self.showing.pop(name, None) else None
+        if name not in self.state:
+            return None
+        if self.state[name] not in self.CLOSED:
+            self.state[name] = "withdrawn"
+        return self.state[name]
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +115,38 @@ def test_the_same_list_again_is_the_same_tell_and_the_earlier_lists_are_withdraw
     assert stub.showing == {next(iter(stub.items_put)): "open", "other.1": "open"}
 
 
+def test_a_same_day_rerun_a_b_a_leaves_one_list_open_and_it_is_a() -> None:
+    stub = Stub()
+    first, second = "UP NEXT:\n  [1] x", "UP NEXT:\n  [1] x\n  [2] y"
+    inbox.tell(first, DAY, stub)
+    inbox.tell(second, DAY, stub)
+    said = inbox.tell(first, DAY, stub)  # A's first id is spent: withdrawn by B's run
+    ((name, state),) = stub.showing.items()
+    assert state == "open" and name.endswith("-2") and name in said
+    assert "[2] y" not in stub.items_put[name]["body"]
+    inbox.tell(first, DAY, stub)  # and again: the same open list, nothing new
+    assert list(stub.showing) == [name] and len(stub.items_put) == 3
+
+
+def test_a_list_he_has_seen_is_left_seen_and_nothing_withdrawn() -> None:
+    stub = Stub()
+    inbox.tell("UP NEXT:\n  [1] x", DAY, stub)
+    (seen,) = stub.showing
+    stub.state[seen] = "seen"
+    stub.state["list.other"] = "open"
+    said = inbox.tell("UP NEXT:\n  [1] x", DAY, stub)
+    assert "seen" in said and stub.showing == {"list.other": "open"}
+
+
+def test_a_put_that_leaves_no_list_open_fails_the_tell() -> None:
+    class Spent(Stub):
+        def put(self, name: str, item: Any) -> str:
+            return "withdrawn"
+
+    told, said = inbox.hand_over("UP NEXT:\n  [1] x", DAY, Spent())
+    assert not told and "no list is open" in said
+
+
 def test_a_withdrawal_that_fails_never_fails_the_days_tell() -> None:
     class Flaky(Stub):
         def items(self) -> dict[str, str]:
@@ -110,10 +156,27 @@ def test_a_withdrawal_that_fails_never_fails_the_days_tell() -> None:
     assert told and "earlier lists not withdrawn" in said
 
 
-def test_the_body_is_cut_to_the_protocols_limit() -> None:
-    item = inbox.the_list("x‮" * 5000, DAY)  # a direction override is made a space
-    checked = inbox_protocol.checked(item)
-    assert len(checked["body"]) <= inbox_protocol.LIMITS["body"] and "‮" not in checked["body"]
+def test_a_direction_override_is_made_a_space() -> None:
+    item = inbox.the_list("x\u202e" * 50, DAY)
+    assert "\u202e" not in inbox_protocol.checked(item)["body"]
+
+
+def test_a_long_list_is_cut_at_a_line_end_and_every_line_left_out_is_counted() -> None:
+    overdue = [
+        f"  [{n}] an overdue task number {n}, with a longer name (due 2025-12-31)"
+        for n in range(1, 61)
+    ]
+    digest = "\n".join(["OVERDUE:", *overdue])
+    body = inbox_protocol.checked(inbox.the_list(digest, DAY))["body"]
+    assert len(body) <= inbox_protocol.LIMITS["body"]
+    *kept, last = body.split("\n")
+    assert all(line in digest.split("\n") for line in kept)  # whole lines only
+    more = int(last.removeprefix("… and ").removesuffix(" more lines"))
+    assert more > 0 and len(kept) + more == len(digest.split("\n"))
+
+
+def test_a_list_that_fits_is_whole() -> None:
+    assert inbox.the_list("UP NEXT:\n  [1] x\n", DAY)["body"] == "UP NEXT:\n  [1] x"
 
 
 # --- what fails the run ---------------------------------------------------------------

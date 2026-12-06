@@ -5,12 +5,18 @@ gfrmin/inbox-protocol; nothing of theirs comes to him as mail. Its client is a d
 pinned to a tag (``pyproject.toml``), and ``tests/test_reach_inbox.py`` holds the installed
 file to its sha256.
 
-The morning list is one tell a day: its title, and the list as its body, each through the
-client's ``plain``. It is never urgent: it waits on the inbox page, and only a short list of
-things rings his phone. The id is made from the content (the protocol's first rule), so a
-run tried again with the same list changes nothing he sees. Once today's list is in, every
-earlier list still open is withdrawn: one list at a time. A withdrawal that fails never
-fails the day's tell.
+The morning list is one tell a day: its title through the client's ``plain``, and the list
+as its body, each character the protocol refuses made a space (the client's ``fits``). It
+is never urgent: it waits on the inbox page, and only a short list of things rings his
+phone. A body longer than the protocol takes is cut at a line end, and the lines left out
+are counted ("… and N more lines"): nothing goes without a word.
+
+The id is made from the content (the protocol's first rule), so a run tried again with the
+same list changes nothing he sees. A closed id stays closed: when the list's id was
+withdrawn by an earlier run (lists A, B, then A again the same day), it is put again under
+the next id of that content (``<id>-2``, ``-3``, ...). Once today's list is open, every
+other list still open is withdrawn: one list at a time. A list he has marked seen is left
+seen, and nothing else is withdrawn. A withdrawal that fails never fails the day's tell.
 
 Configured entirely by the deploying box; nothing about any inbox is baked in here:
 
@@ -29,11 +35,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
-from inbox_protocol import LIMITS, Inbox, Refused, Unwell, ident, plain
+from inbox_protocol import LIMITS, Inbox, Refused, Unwell, fits, ident, plain
 
 CREDENTIAL = "inbox_token"  # the systemd credential's name: the token, one line
 PREFIX = "list"  # every morning list's id starts "list."
 NOT_CONFIGURED = "no inbox configured"
+AGAIN_AT_MOST = 50  # how many ids of one content are tried past a withdrawn one
+MORE = "… and {n} more lines"
 
 
 class Box(Protocol):
@@ -56,11 +64,28 @@ def configured() -> Box | None:
     return Inbox(url, (Path(creds) / CREDENTIAL).read_text())  # type: ignore[no-any-return]
 
 
+def fitted(text: str, limit: int) -> str:
+    """The text as a body: whole lines while they fit, then one line counting the rest.
+    Each character the protocol refuses is made a space (the client's ``fits``); a line's
+    indent is kept, and the text's end is trimmed."""
+    shown = "".join(c if fits(c, lines=True) else " " for c in text.replace("\r", ""))
+    lines = [line.rstrip() for line in shown.strip("\n").split("\n")]
+    if len("\n".join(lines)) <= limit:
+        return "\n".join(lines)
+    kept: list[str] = []
+    for line in lines:
+        tail = MORE.format(n=len(lines) - len(kept) - 1)
+        if len("\n".join([*kept, line, tail])) > limit:
+            break
+        kept.append(line)
+    return "\n".join([*kept, MORE.format(n=len(lines) - len(kept))])
+
+
 def the_list(digest: str, day: date) -> dict[str, Any]:
     """The day's list as a tell: a title, the list as the body, no options, not urgent."""
     return {
         "title": plain(f"Your list for {day.isoformat()}", LIMITS["title"]),
-        "body": plain(digest, LIMITS["body"], lines=True),
+        "body": fitted(digest, LIMITS["body"]),
         "urgent": False,
     }
 
@@ -69,9 +94,18 @@ def tell(digest: str, day: date, inbox: Box) -> str:
     """Put today's list, then withdraw the earlier ones still open. What happened, in one
     line. Raises what the put raises; never what a withdrawal does."""
     item = the_list(digest, day)
-    name = ident(PREFIX, item)
-    state = inbox.put(name, item)
+    first = ident(PREFIX, item)
+    name, state = first, inbox.put(first, item)
+    for again in range(2, AGAIN_AT_MOST + 2):
+        if state != "withdrawn":
+            break
+        name = f"{first}-{again}"
+        state = inbox.put(name, item)
     said = f"put {name} ({state})"
+    if state == "seen":
+        return f"{said}: he has seen this list; nothing withdrawn"
+    if state not in ("open", "answered"):
+        raise RuntimeError(f"{said}: no list is open")
     gone: list[str] = []
     try:
         earlier = [n for n in inbox.items() if n.startswith(f"{PREFIX}.") and n != name]
