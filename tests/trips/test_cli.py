@@ -47,33 +47,43 @@ def test_help_exits_zero(capsys) -> None:
     assert cli.main(["-h"]) == 0
 
 
-def test_ingest_mail_uses_query_override_and_reports(capsys, monkeypatch) -> None:
+def test_ingest_mail_uses_select_override_and_reports(capsys, monkeypatch) -> None:
     from life_agent.trips import mailbox
     seen: dict = {}
 
-    def fake_ingest(q, **kw):
-        seen["q"] = q
+    def fake_ingest(sel, **kw):
+        seen["sel"] = sel
         seen["kw"] = kw
         return mailbox.Stats(selected=3, forwards_resolved=1, messages_with_yield=1,
                              reservations=2)
 
-    monkeypatch.setattr(mailbox, "ingest_query", fake_ingest)
-    assert cli.main(["ingest-mail", "--query", "folder:Trips", "--dry-run", "--limit", "5"]) == 0
-    assert seen["q"] == "folder:Trips"
+    monkeypatch.setattr(mailbox, "ingest_selection", fake_ingest)
+    argv = ["ingest-mail", "--select", '{"inMailbox": "Trips"}', "--dry-run", "--limit", "5"]
+    assert cli.main(argv) == 0
+    assert seen["sel"] == ({"inMailbox": "Trips"},)
     assert seen["kw"]["dry_run"] is True
     assert seen["kw"]["limit"] == 5
     out = capsys.readouterr().out
     assert "2" in out and "would" in out.lower()
 
 
-def test_ingest_mail_falls_back_to_configured_query(capsys, monkeypatch) -> None:
+def test_ingest_mail_falls_back_to_configured_selection(capsys, monkeypatch) -> None:
     from life_agent.trips import mailbox
-    monkeypatch.setattr(mailbox, "configured_query", lambda: "CONFIGURED")
+    monkeypatch.setattr(mailbox, "configured_selection", lambda: ({"subject": "CONFIGURED"},))
     seen: dict = {}
-    monkeypatch.setattr(mailbox, "ingest_query",
-                        lambda q, **kw: seen.update(q=q) or mailbox.Stats())
+    monkeypatch.setattr(mailbox, "ingest_selection",
+                        lambda sel, **kw: seen.update(sel=sel) or mailbox.Stats())
     assert cli.main(["ingest-mail"]) == 0
-    assert seen["q"] == "CONFIGURED"
+    assert seen["sel"] == ({"subject": "CONFIGURED"},)
+
+
+def test_ingest_mail_rejects_a_malformed_select(capsys, monkeypatch) -> None:
+    from life_agent.trips import mailbox
+    monkeypatch.setattr(mailbox, "ingest_selection",
+                        lambda sel, **kw: (_ for _ in ()).throw(AssertionError("unreached")))
+    assert cli.main(["ingest-mail", "--select", '{"folder": "Trips"}']) == 2
+    assert cli.main(["ingest-mail", "--select", "not json"]) == 2
+    assert "unknown key" in capsys.readouterr().err
 
 
 def test_ingest_dateless_file_errors_without_context_date(tmp_path, capsys, monkeypatch) -> None:
@@ -115,9 +125,9 @@ def _flight_jsonld() -> dict:
 def test_ingest_mail_missing_config_returns_nonzero(capsys, monkeypatch) -> None:
     from life_agent.trips import mailbox
 
-    def boom() -> str:
-        raise mailbox.IngestConfigError("no trips.ingest.query")
+    def boom() -> tuple:
+        raise mailbox.IngestConfigError("no trips.ingest.select")
 
-    monkeypatch.setattr(mailbox, "configured_query", boom)
+    monkeypatch.setattr(mailbox, "configured_selection", boom)
     assert cli.main(["ingest-mail"]) == 2
-    assert "query" in capsys.readouterr().err.lower()
+    assert "select" in capsys.readouterr().err.lower()

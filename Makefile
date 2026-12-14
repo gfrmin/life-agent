@@ -42,7 +42,7 @@ live:
 live-archive:
 	$(PY) scripts/live_archive.py
 
-# Your data -> pkm: every enabled root in data-sources.yaml (maildir or filetree), then
+# Your data -> pkm: every enabled root in data-sources.yaml (jmap or filetree), then
 # extract and chunk, so what this registers is actually searchable when it returns. It
 # used to stop after registering — the store had the file list and no content, and the
 # next ask found nothing with no error to explain it. `pkm migrate` is idempotent and

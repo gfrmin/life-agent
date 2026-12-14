@@ -40,11 +40,12 @@ TRIPS_DB_PATH = Path(os.environ.get("TRIPS_DB_PATH", str(KB / "trips" / "trips.d
 # The kitinerary extractor binary — an installed system tool wrapped as a producer (the
 # extraction seam). Default is the KF6 install path; override per-machine via the env var.
 KITINERARY_EXTRACTOR = os.environ.get("KITINERARY_EXTRACTOR", "/usr/lib/kf6/kitinerary-extractor")
-# The notmuch binary — the mailbox selection seam (trips/notmuch.py), wrapped as a producer
-# exactly like the extractor above. Override per-machine via the env var; default assumes it
-# is on PATH.
-NOTMUCH_BINARY = os.environ.get("NOTMUCH_BINARY", "notmuch")
-# The out-of-tree data-source registry (notmuch query, ingest address — all owner-specific
+# Mail is read over JMAP only (core/jmap.py): the trips selection seam (trips/jmap.py) and
+# the pkm mail corpus (scripts/mail_bridge.py). The token is a SECRET: this is the NAME it is
+# kept under (env first, then gnome-keyring `service env key <name>`), never the value.
+FASTMAIL_TOKEN_KEY = os.environ.get("FASTMAIL_TOKEN_KEY", "FASTMAIL_TOKEN")
+JMAP_SESSION_URL = os.environ.get("JMAP_SESSION_URL", "https://api.fastmail.com/jmap/session")
+# The out-of-tree data-source registry (mail selection, ingest address — all owner-specific
 # PII). Code holds the KEY (trips.ingest.query); the VALUE lives only under $LIFE_AGENT_KB.
 # This is the SAME file scripts/data_source_registry.py's registry reads (its
 # default_registry_path()) — the `trips:` key is one extra top-level key that loader

@@ -13,9 +13,9 @@ Two adapters, dispatched on ``kind``:
     the root's tags. Matches the existing per-file corpus convention and records the
     real declared path (no symlink indirection — real files already carry their
     extension, which is all pkm's router needs).
-  - **maildir** — Maildir messages have no extension, so reuse ``mail_bridge.py``'s
-    folder discovery + ``.eml`` symlinking to build a staging tree, then emit a single
-    ``recursive`` directory entry pointing at it.
+  - **jmap** — Fastmail mailboxes, staged by ``mail_bridge.py`` over JMAP as ``.eml``
+    files in the root's staging dir (incrementally, from the stored Email state), then a
+    single ``recursive`` directory entry pointing at it. The local Maildir is never read.
 
 New entries are **merged** into pkm's existing ``sources.yaml`` (deduped by path,
 tags unioned) — never clobbering the curated corpus. ``--dry-run`` prints the merged
@@ -38,11 +38,12 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import yaml
 
 from life_agent.core import config
+from life_agent.core.jmap import JmapError, open_session
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -113,23 +114,21 @@ def _staging_dir(root: Root) -> Path:
     return root.staging_dir or (config.KB / "staging" / root.id)
 
 
-def build_maildir_staging(root: Root, *, dry_run: bool) -> Path:
-    """Reuse mail_bridge to symlink the included Maildir folders as a ``.eml`` tree.
-    Returns the staging directory to register with pkm."""
-    maildir_root = root.path
-    if not maildir_root.is_dir():
-        raise RegistryError(f"{root.id}: maildir path is not a directory: {maildir_root}")
+def build_jmap_staging(root: Root, *, dry_run: bool,
+                       session_fn: Callable[[], Any] = open_session) -> Path:
+    """Stage the included Fastmail mailboxes over JMAP as a ``.eml`` tree (mail_bridge.sync).
+    Returns the staging directory to register with pkm. A failed download fails the root:
+    pkm must not be told the corpus is complete when it is not."""
     staging = _staging_dir(root)
-    folders = mail_bridge.discover_folders(maildir_root, list(root.include), list(root.exclude))
-    linked = unchanged = 0
-    for folder in folders:
-        a, b = mail_bridge.link_folder(folder, maildir_root, staging, dry_run=dry_run)
-        linked += a
-        unchanged += b
-    print(
-        f"  {root.id}: {len(folders)} folder(s), +{linked} linked, {unchanged} unchanged "
-        f"-> {staging}"
-    )
+    try:
+        report = mail_bridge.sync(session_fn(), staging, list(root.include),
+                                  list(root.exclude), dry_run=dry_run)
+    except (JmapError, mail_bridge.SelectionError) as e:
+        raise RegistryError(f"{root.id}: {e}") from e
+    print(f"  {root.id}: {mail_bridge.describe(report, dry_run=dry_run)} -> {staging}")
+    if report.failed:
+        raise RegistryError(f"{root.id}: {report.failed} message(s) failed to download; "
+                            "the state was not advanced, so the next run retries them")
     return staging
 
 
@@ -139,8 +138,8 @@ def entries_for_root(root: Root, *, dry_run: bool) -> list[dict]:
         files = enumerate_filetree(root)
         print(f"  {root.id}: {len(files)} file(s) under {root.path}")
         return [_entry(str(p), root.tags) for p in files]
-    if root.kind == "maildir":
-        staging = build_maildir_staging(root, dry_run=dry_run)
+    if root.kind == "jmap":
+        staging = build_jmap_staging(root, dry_run=dry_run)
         entry = _entry(str(staging), root.tags)
         entry["recursive"] = True
         return [entry]
