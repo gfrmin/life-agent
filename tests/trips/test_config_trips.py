@@ -21,12 +21,14 @@ def test_extractor_path_env_overridable(monkeypatch) -> None:
     assert reloaded_default.KITINERARY_EXTRACTOR == "/usr/lib/kf6/kitinerary-extractor"
 
 
-def test_notmuch_binary_defaults_and_env_overridable(monkeypatch) -> None:
-    monkeypatch.setenv("NOTMUCH_BINARY", "/opt/notmuch")
+def test_fastmail_token_is_a_key_name_env_overridable(monkeypatch) -> None:
+    # config holds the NAME the token is kept under, never the token.
+    monkeypatch.setenv("FASTMAIL_TOKEN_KEY", "OTHER_TOKEN")
+    assert importlib.reload(config).FASTMAIL_TOKEN_KEY == "OTHER_TOKEN"
+    monkeypatch.delenv("FASTMAIL_TOKEN_KEY", raising=False)
     reloaded = importlib.reload(config)
-    assert reloaded.NOTMUCH_BINARY == "/opt/notmuch"
-    monkeypatch.delenv("NOTMUCH_BINARY", raising=False)
-    assert importlib.reload(config).NOTMUCH_BINARY == "notmuch"
+    assert reloaded.FASTMAIL_TOKEN_KEY == "FASTMAIL_TOKEN"
+    assert reloaded.JMAP_SESSION_URL.startswith("https://")
 
 
 def test_data_sources_absent_returns_empty(tmp_path, monkeypatch) -> None:

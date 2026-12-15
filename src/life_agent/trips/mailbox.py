@@ -1,11 +1,12 @@
-"""Mailbox-scale ingest: notmuch selection -> forward resolution -> extract -> observe.
+"""Mailbox-scale ingest: JMAP selection -> forward resolution -> extract -> observe.
 
-The tier-2 (email-kitinerary) upgrade path. Selection is a notmuch query (config, never a
-literal). A selected forward is resolved to its original and extraction runs on whichever of
+The tier-2 (email-kitinerary) upgrade path. Selection is a list of JMAP filter clauses
+(``trips.ingest.select`` in data-sources.yaml, never a literal; trips/jmap.py documents the
+shape). A selected forward is resolved to its original and extraction runs on whichever of
 {original, forward} yields more — the original is better evidence, so it wins a tie. Every
 reservation is observed idempotently (observe dedups on (identity, source_id)), so re-running
 a broadened query costs nothing. A failure of the top-level SELECTION search raises (a bad
-query / broken index invalidates the whole run); per-message notmuch or parse failures are
+selection / unreachable server invalidates the whole run); per-message fetch or parse failures are
 logged, skipped, and counted, and a per-message forward-resolution failure degrades to the
 forward — one bad mail never aborts the batch. A message with no candidate carrying a usable
 Date header is likewise logged, skipped, and counted: kitinerary needs a real context date to
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from email import message_from_bytes, policy
@@ -26,14 +27,14 @@ from typing import Any
 
 from life_agent.core import config
 from life_agent.trips import commands, forwards
-from life_agent.trips import notmuch as _notmuch
+from life_agent.trips import jmap as _jmap
 from life_agent.trips.extract import extract as _extract
 
 _log = logging.getLogger(__name__)
 
 
 class IngestConfigError(RuntimeError):
-    """The ingest query is not configured (data-sources.yaml:trips.ingest.query)."""
+    """The ingest selection is not configured (data-sources.yaml:trips.ingest.select)."""
 
 
 @dataclass
@@ -45,18 +46,23 @@ class Stats:
     errors: int = 0
 
 
-def configured_query() -> str:
-    """The owner's booking-signal query from data-sources.yaml. Raises when unset — never a
-    silent empty run."""
+def configured_selection() -> tuple[Mapping[str, str], ...]:
+    """The owner's booking-signal selection from data-sources.yaml. Raises when unset or
+    malformed — never a silent empty run. A leftover notmuch ``query`` is refused by name."""
     ds = config.data_sources()
     trips = ds.get("trips") if isinstance(ds, dict) else None
     ingest = trips.get("ingest") if isinstance(trips, dict) else None
-    query = ingest.get("query") if isinstance(ingest, dict) else None
-    if not isinstance(query, str) or not query.strip():
+    ingest = ingest if isinstance(ingest, dict) else {}
+    if "select" not in ingest:
+        legacy = " (trips.ingest.query is a notmuch query; mail is read over JMAP now)" \
+            if "query" in ingest else ""
         raise IngestConfigError(
-            f"no trips.ingest.query in {config.DATA_SOURCES}; set it or pass --query"
+            f"no trips.ingest.select in {config.DATA_SOURCES}{legacy}; set it or pass --select"
         )
-    return query
+    try:
+        return _jmap.parse_select(ingest["select"])
+    except _jmap.SelectionError as exc:
+        raise IngestConfigError(f"trips.ingest.select in {config.DATA_SOURCES}: {exc}") from exc
 
 
 def _parse(raw: bytes) -> EmailMessage:
@@ -83,41 +89,44 @@ def _message_id(msg: EmailMessage, fallback: str) -> str:
     return mid or fallback
 
 
-def ingest_query(
-    query: str,
+def ingest_selection(
+    selection: Sequence[Mapping[str, str]],
     *,
-    nm: Any = _notmuch,
+    mail: Any = None,
     extract_fn: Callable[[bytes, datetime], list[dict[str, Any]]] = _extract,
     observe_fn: Callable[..., str] = commands.observe,
     limit: int | None = None,
     dry_run: bool = False,
 ) -> Stats:
-    """Ingest every reservation selected by ``query``. See module docstring for the contract."""
+    """Ingest every reservation ``selection`` selects. See module docstring for the contract.
+    ``mail`` is the producer (trips/jmap.Producer); ``None`` opens the owner's account."""
+    mail = _jmap.producer() if mail is None else mail
     stats = Stats()
-    ids = nm.search(query)          # NotmuchError propagates: a bad query invalidates the run
+    ids = mail.select(selection)    # an error propagates: a bad selection invalidates the run
     if limit is not None:
         ids = ids[:limit]
     stats.selected = len(ids)
 
     for msgid in ids:
         try:
-            fwd_raw = nm.show_raw(msgid)
+            fwd_raw = mail.fetch_raw(msgid)
             fwd_msg = _parse(fwd_raw)
             candidates: list[tuple[bytes, EmailMessage]] = [(fwd_raw, fwd_msg)]
 
             # Forward resolution is BEST-EFFORT: a per-message lookup failure (e.g. a
-            # malformed subject query, or a broken index mid-scan) must NOT skip an otherwise
+            # rejected lookup, or a server blip mid-scan) must NOT skip an otherwise
             # extractable message, and must never abort the batch.
             try:
-                original_id = forwards.resolve_original(dict(fwd_msg.items()), nm.search)
-            except _notmuch.NotmuchError:
+                original_id = forwards.resolve_original(
+                    dict(fwd_msg.items()), mail.lookup, own_id=msgid)
+            except mail.Error:
                 original_id = None
             if original_id and original_id != msgid:
                 try:
-                    orig_raw = nm.show_raw(original_id)
+                    orig_raw = mail.fetch_raw(original_id)
                     candidates.insert(0, (orig_raw, _parse(orig_raw)))  # original first (tie->orig)
                     stats.forwards_resolved += 1
-                except _notmuch.NotmuchError:
+                except mail.Error:
                     pass                # original unfetchable (e.g. deleted) -> use the forward
 
             best: tuple[bytes, EmailMessage, list[dict[str, Any]], datetime | None] = (

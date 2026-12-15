@@ -94,7 +94,7 @@ $EDITOR ~/.config/life-agent/pkm.yaml        # set root_dir + your pandoc versio
 # b) which folders to ingest
 mkdir -p "$LIFE_AGENT_KB/config"
 cp config/data-sources.example.yaml "$LIFE_AGENT_KB/config/data-sources.yaml"
-$EDITOR "$LIFE_AGENT_KB/config/data-sources.yaml"   # point roots at your dirs
+$EDITOR "$LIFE_AGENT_KB/config/data-sources.yaml"   # point roots at your dirs/mailboxes
 
 # c) build the memory: register → extract → chunk → make searchable
 uv run --project . pkm --config "$PKM_CONFIG" migrate
@@ -139,7 +139,9 @@ Message it `help` for what it understands (`add buy milk`, `list inbox`,
 (`secret-tool`) if you have one — plain `export` is fine.
 
 **Email→GTD (optional, on top).** Once your mail is ingested into pkm (declare
-your maildir in `data-sources.yaml`, step 3), `bin/mail-to-tasks` extracts
+your mailboxes as a `kind: jmap` root in `data-sources.yaml`, step 3; mail is read
+from Fastmail over JMAP with the token under `FASTMAIL_TOKEN`, never from a local
+Maildir), `bin/mail-to-tasks` extracts
 **grounded** action items from new mail with the local model and files each one
 once into the GTD inbox, cited `[src:email <Message-ID>]`; you triage in
 Telegram. `--dry-run` previews without writing anything. Meant to run from a

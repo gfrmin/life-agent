@@ -17,6 +17,10 @@ file lives OUTSIDE this public repo at ``$LIFE_AGENT_KB/config/data-sources.yaml
 a fake example of the schema is ``config/data-sources.example.yaml``. Same split as
 ``mail_bridge.py`` / ``mail-corpus.example.yaml``.
 
+Two kinds: ``filetree`` (a local directory) and ``jmap`` (Fastmail mailboxes, staged over
+JMAP by ``mail_bridge.py`` into the root's ``staging_dir``; a jmap root has no ``path`` of its
+own, and its staging dir stands in for it). Mail is never read from a local Maildir.
+
 Run from the repo root (has PyYAML, duckdb, and the pkm producers whose ``handled_formats``
 define "ingestable today"):
     uv run --project . python scripts/data_source_registry.py --report
@@ -38,7 +42,11 @@ import yaml
 from life_agent.core import config
 
 REGISTRY_VERSION = 1
-VALID_KINDS = frozenset({"filetree", "maildir"})
+VALID_KINDS = frozenset({"filetree", "jmap"})
+RETIRED_KINDS = {
+    "maildir": "the Maildir is a backup and is no longer read; use `kind: jmap` with "
+               "`include` as Fastmail mailbox names and a `staging_dir` (no `path`)",
+}
 
 # What a root's absence MEANS. `enabled: false` used to carry this load alone, conflating
 # three unrelated intents — "deliberately deferred corpus", "no producer for these types
@@ -65,7 +73,7 @@ class RegistryError(Exception):
 class Root:
     id: str
     kind: str
-    path: Path  # declared path (expanduser + absolute; symlinks NOT resolved)
+    path: Path  # declared path (expanduser + absolute; symlinks NOT resolved); jmap: staging
     include: tuple[str, ...]
     exclude: tuple[str, ...]
     tags: tuple[str, ...]
@@ -79,7 +87,10 @@ class Root:
     def resolves(self) -> bool:
         """Is this root actually present on THIS machine right now? Note a root can
         resolve and still be a different corpus — `downloads` is a real directory on both
-        boxes holding different files — so this answers presence, never equivalence."""
+        boxes holding different files — so this answers presence, never equivalence. A jmap
+        root's source is remote; it resolves when the place its staging dir goes exists."""
+        if self.kind == "jmap":
+            return self.path.parent.is_dir()
         return self.path.is_dir()
 
 
@@ -96,16 +107,31 @@ def default_registry_path() -> Path:
 def _coerce_root(i: int, entry: object) -> Root:
     if not isinstance(entry, dict):
         raise RegistryError(f"roots[{i}] is not a mapping")
-    for key in ("id", "kind", "path"):
+    for key in ("id", "kind"):
         if not isinstance(entry.get(key), str):
             raise RegistryError(f"roots[{i}] missing required string field {key!r}")
     kind = entry["kind"]
+    if kind in RETIRED_KINDS:
+        raise RegistryError(
+            f"roots[{i}] ({entry['id']}) has retired kind {kind!r}: {RETIRED_KINDS[kind]}")
     if kind not in VALID_KINDS:
         raise RegistryError(
             f"roots[{i}] ({entry['id']}) has unknown kind {kind!r}; "
             f"expected one of {sorted(VALID_KINDS)}"
         )
     staging = entry.get("staging_dir")
+    if kind == "jmap":
+        if not isinstance(staging, str):
+            raise RegistryError(f"roots[{i}] ({entry['id']}) kind jmap needs a `staging_dir`")
+        if "path" in entry:
+            raise RegistryError(
+                f"roots[{i}] ({entry['id']}) kind jmap takes no `path` (its source is the "
+                "server; its staging_dir is where the mail lands)")
+        if not entry.get("include"):
+            raise RegistryError(f"roots[{i}] ({entry['id']}) kind jmap needs an `include` "
+                                "list of mailbox names")
+    elif not isinstance(entry.get("path"), str):
+        raise RegistryError(f"roots[{i}] missing required string field 'path'")
     enabled = bool(entry.get("enabled", True))
     availability = entry.get(
         "availability", AVAILABILITY_REQUIRED if enabled else AVAILABILITY_DEFERRED)
@@ -117,7 +143,7 @@ def _coerce_root(i: int, entry: object) -> Root:
     return Root(
         id=entry["id"],
         kind=kind,
-        path=Path(entry["path"]).expanduser().absolute(),
+        path=Path(str(staging) if kind == "jmap" else entry["path"]).expanduser().absolute(),
         include=tuple(entry.get("include") or ()),
         exclude=tuple(entry.get("exclude") or ()),
         tags=tuple(entry.get("tags") or ()),
@@ -138,7 +164,7 @@ def load_registry(path: Path) -> Registry:
             f"    mkdir -p {path.parent}\n"
             f"    cp config/data-sources.example.yaml {path}\n"
             f"    $EDITOR {path}      # point `roots` at your own folders\n"
-            "The example documents both kinds (maildir, filetree), includes/excludes "
+            "The example documents both kinds (jmap, filetree), includes/excludes "
             "and availability; SETUP.md §3 walks the whole path."
         )
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -464,7 +490,7 @@ def discover(
     own; they only pad the raw path tally. ``extra_covered`` lets the caller mask
     non-source areas that live under ``base`` (e.g. the pkm content store itself)."""
     base = discovery_root(registry.roots, override)
-    # A root covers both its source path and its staging dir (e.g. a maildir root's
+    # A root covers both its source path and its staging dir (e.g. a jmap root's
     # .eml symlink tree lives under the pkm dir, not under the root's path).
     declared_reals = (
         tuple(

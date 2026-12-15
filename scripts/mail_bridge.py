@@ -1,193 +1,375 @@
 #!/usr/bin/env python3
-"""mail_bridge.py — expose curated Maildir folders to the pkm corpus as ``.eml`` symlinks.
+"""mail_bridge.py — stage curated Fastmail mailboxes for pkm as ``.eml`` files, over JMAP.
 
-pkm routes by file extension and already extracts ``.eml`` via Unstructured (SPEC §7.3),
-but a Maildir stores raw RFC822 messages with **no** extension. This bridge symlinks the
-messages in the curated ``include`` folders into a staging directory as ``<name>.eml``,
-mirroring the folder structure. pkm (>= v0.4.0, which stores the *declared* path and no
-longer dereferences symlinks) then ingests the staging tree with zero Maildir knowledge.
+pkm routes by file extension and extracts ``.eml`` via its email producer (SPEC §7.3). This
+bridge downloads every message in the curated ``include`` mailboxes over JMAP (read-only:
+Mailbox/get, Email/query, Email/get, Email/changes and blob downloads, nothing else) and
+writes it to a staging directory as ``<mailbox path>/<email id>.eml``. pkm then ingests the
+staging tree with no mail knowledge of its own. The local Maildir is a backup and is never
+read here.
 
-**Curation — which folders are worth indexing — lives here, in life-agent, not in pkm.**
-The pkm substrate stays a boring ``extension -> producer`` pipeline; everything that knows
-about Maildir, ``cur/new/tmp``, ``.notmuch``, or "jira mail is noise" lives in this script
-and its manifest.
+**Curation — which mailboxes are worth indexing — lives here, in life-agent, not in pkm.**
+``include``/``exclude`` are Fastmail mailbox paths (names joined by ``/``, matched without
+regard to case, so the IMAP name ``INBOX`` still names Fastmail's ``Inbox``). Including a
+mailbox includes the mailboxes nested under it; ``exclude`` globs drop some of them again.
 
-The curation manifest is PII-bearing (real folder names can reveal personal context) and
+**Incremental.** The staging dir belongs to the bridge. A state file beside it
+(``.<staging name>.jmap-state.json``, outside the tree pkm ingests) records the account, the
+selected mailboxes and the Email state of the last complete run; the next run asks the server
+for ``Email/changes`` since that state and touches only what changed. A full resync runs
+instead on the first run, when the server cannot calculate changes from the stored state, or
+when the selected mailboxes changed (a rename, a new nested mailbox, an edited include). A
+full resync removes every ``.eml`` under the staging dir that is not a selected message
+(symlinks included), so a leftover tree is cleaned rather than mixed in. A run with any
+failed download does not advance the state, so the next run retries it.
+
+The curation manifest is PII-bearing (real mailbox names can reveal personal context) and
 therefore lives OUTSIDE this public repo, at ``$LIFE_AGENT_KB/config/mail-corpus.yaml``.
-A fake example of the schema is at ``config/mail-corpus.example.yaml``.
-
-This script ONLY builds the symlink tree (and can prune dangling links). Registering the
-staging dir as a pkm source and running ``pkm ingest/extract/rebuild-index`` is a separate,
-explicit step (it prints the manifest snippet to use).
+A fake example of the schema is at ``config/mail-corpus.example.yaml``. The same staging is
+what ``ingest_sources.py`` runs for a ``kind: jmap`` root of the data-source registry.
 
 Usage (run in any env with PyYAML, e.g. ``uv run --project . python``):
-    python scripts/mail_bridge.py [--manifest PATH] [--prune] [--dry-run]
+    python scripts/mail_bridge.py [--manifest PATH] [--dry-run]
+    python scripts/mail_bridge.py --sample 30 --staging-dir DIR   # a random sample only
 """
 
 from __future__ import annotations
 
 import argparse
 import fnmatch
+import json
 import os
+import random
 import sys
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from life_agent.core import config
+from life_agent.core import jmap as _jmap
+
+STATE_VERSION = 1
+SUFFIX = ".eml"
+WORKERS = 4         # concurrent blob downloads; Fastmail allows 10 concurrent requests
+
+Staged = tuple[str, str]  # (mailbox path, email id) <-> <staging>/<path>/<id>.eml
 
 
-def load_manifest(path: Path) -> dict:
+# --------------------------------------------------------------------------- #
+# Manifest
+# --------------------------------------------------------------------------- #
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
     """Load the curation manifest, failing fast if absent (it holds PII and is
     not in this repo) or malformed — never run on a degraded/empty set."""
     if not path.exists():
         raise SystemExit(
             f"manifest not found: {path}\n"
-            "It holds your real folder selections and lives in $LIFE_AGENT_KB, "
+            "It holds your real mailbox selections and lives in $LIFE_AGENT_KB, "
             "outside this public repo.\n"
             "See config/mail-corpus.example.yaml for the schema."
         )
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("version") != 1:
         raise SystemExit(f"manifest {path} must be a mapping with `version: 1`")
-    for key in ("maildir_root", "staging_dir", "include"):
+    if "maildir_root" in data:
+        raise SystemExit(
+            f"manifest {path} has `maildir_root`: the Maildir is a backup and is no longer "
+            "read. Remove it; `include`/`exclude` now name Fastmail mailboxes (read over JMAP)."
+        )
+    for key in ("staging_dir", "include"):
         if key not in data:
             raise SystemExit(f"manifest {path} missing required key: {key!r}")
     return data
 
 
-def discover_folders(
-    maildir_root: Path, include: list[str], exclude: list[str]
-) -> list[Path]:
-    """Return the absolute Maildir folder dirs (those containing a ``cur/``) at
-    or below each ``include`` entry, minus any whose path relative to
-    ``maildir_root`` matches an ``exclude`` glob (e.g. ``Archive/*/git``).
-
-    A Maildir "folder" is any directory with a ``cur/`` child; folders nest as
-    real subdirectories here, so ``include: [Archive]`` would also pull in
-    ``Archive/slice`` etc. (and ``Archive``'s own ``cur/``). Prefer listing
-    specific high-signal folders over a noisy parent.
-    """
-    folders: list[Path] = []
-    seen: set[Path] = set()
-    for entry in include:
-        base = maildir_root / entry
-        if not base.is_dir():
-            print(f"  ! include {entry!r} is not a dir under {maildir_root}; skipping")
-            continue
-        candidates = [base, *(d for d in base.rglob("*") if d.is_dir())]
-        for d in candidates:
-            if not (d / "cur").is_dir():
-                continue
-            rel = d.relative_to(maildir_root).as_posix()
-            if any(fnmatch.fnmatch(rel, pat) for pat in exclude):
-                continue
-            if d not in seen:
-                seen.add(d)
-                folders.append(d)
-    return sorted(folders)
+# --------------------------------------------------------------------------- #
+# Pure: selection, planning, state
+# --------------------------------------------------------------------------- #
 
 
-def link_folder(
-    folder: Path, maildir_root: Path, staging_dir: Path, *, dry_run: bool
-) -> tuple[int, int]:
-    """Symlink every message in ``folder/{cur,new}`` into the staging tree as
-    ``<name>.eml``, mirroring the folder's path relative to ``maildir_root``.
-    The symlink target is the real Maildir path, so ``readlink`` recovers full
-    provenance. Returns ``(linked, unchanged)``."""
-    dest_dir = staging_dir / folder.relative_to(maildir_root)
-    linked = unchanged = 0
-    for sub in ("cur", "new"):
-        src_dir = folder / sub
-        if not src_dir.is_dir():
-            continue
-        for msg in sorted(src_dir.iterdir()):
-            if not msg.is_file():
-                continue
-            link = dest_dir / (msg.name + ".eml")
-            if link.is_symlink() and os.readlink(link) == str(msg):
-                unchanged += 1
-                continue
+class SelectionError(ValueError):
+    """An include names no mailbox, or nothing is selected: fail, never stage an empty set."""
+
+
+def select_mailboxes(paths: Mapping[str, str], include: Sequence[str],
+                     exclude: Sequence[str]) -> dict[str, str]:
+    """``{mailbox id: path}`` for the mailboxes at or below each ``include`` path, minus any
+    whose path matches an ``exclude`` glob. Matching ignores case. An include that names no
+    mailbox raises (a typo must not silently shrink the corpus)."""
+    def under(path: str, base: str) -> bool:
+        p, b = path.casefold(), base.casefold().strip("/")
+        return p == b or p.startswith(b + "/")
+
+    missing = [inc for inc in include if not any(under(p, inc) for p in paths.values())]
+    if missing:
+        raise SelectionError(f"include names no mailbox on the server: {missing}")
+    chosen = {
+        mid: p for mid, p in paths.items()
+        if any(under(p, inc) for inc in include)
+        and not any(fnmatch.fnmatchcase(p.casefold(), pat.casefold()) for pat in exclude)
+    }
+    if not chosen:
+        raise SelectionError("include/exclude select no mailbox")
+    return dict(sorted(chosen.items(), key=lambda kv: kv[1]))
+
+
+def staged_path(staging: Path, item: Staged) -> Path:
+    """``<staging>/<mailbox path>/<email id>.eml``. A path segment that could leave the
+    staging tree (empty, ``.``, ``..``) raises."""
+    path, email_id = item
+    parts = [] if path == "." else path.split("/")
+    if any(p in ("", ".", "..") for p in [*parts, email_id]) or "/" in email_id:
+        raise SelectionError(f"refusing to stage {path!r}/{email_id!r}: unsafe path")
+    return staging.joinpath(*parts) / f"{email_id}{SUFFIX}"
+
+
+def state_path(staging: Path) -> Path:
+    """The state file sits BESIDE the staging dir, so pkm never ingests it."""
+    return staging.parent / f".{staging.name}.jmap-state.json"
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What a run does to the staging tree: (path, id) pairs to write and to remove."""
+
+    write: frozenset[Staged] = frozenset()
+    remove: frozenset[Staged] = frozenset()
+
+
+def plan_full(desired: Iterable[Staged], present: Iterable[Staged]) -> Plan:
+    """A full resync: write what is selected and absent, remove what is present and not."""
+    want, have = frozenset(desired), frozenset(present)
+    return Plan(write=want - have, remove=have - want)
+
+
+def plan_changes(emails: Mapping[str, Iterable[str]], destroyed: Iterable[str],
+                 selected: Mapping[str, str]) -> Plan:
+    """An incremental run. ``emails`` maps each changed email id to the mailbox ids it is in
+    now; ``selected`` maps the selected mailbox ids to their paths. A changed email is
+    written into each selected mailbox it is in and removed from each it is not; a destroyed
+    one is removed everywhere. Writing an existing file is skipped at execution, so the plan
+    may name it (email content is immutable in JMAP)."""
+    write: set[Staged] = set()
+    remove: set[Staged] = set()
+    for email_id, mailbox_ids in emails.items():
+        inside = {selected[m] for m in mailbox_ids if m in selected}
+        write |= {(p, email_id) for p in inside}
+        remove |= {(p, email_id) for p in selected.values() if p not in inside}
+    for email_id in destroyed:
+        remove |= {(p, email_id) for p in selected.values()}
+    return Plan(write=frozenset(write), remove=frozenset(remove))
+
+
+def state_matches(state: Mapping[str, Any] | None, account_id: str,
+                  selected: Mapping[str, str]) -> bool:
+    """May this run continue from ``state`` incrementally?"""
+    return bool(
+        state
+        and state.get("version") == STATE_VERSION
+        and state.get("accountId") == account_id
+        and state.get("mailboxes") == dict(selected)
+        and isinstance(state.get("emailState"), str)
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Thin I/O
+# --------------------------------------------------------------------------- #
+
+
+def read_state(staging: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(state_path(staging).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_state(staging: Path, state: Mapping[str, Any]) -> None:
+    target = state_path(staging)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(target)
+
+
+def present_files(staging: Path) -> set[Staged]:
+    """Every ``.eml`` under the staging dir (regular file or symlink, dangling or not)."""
+    out: set[Staged] = set()
+    if not staging.is_dir():
+        return out
+    for dirpath, _dirs, files in os.walk(staging):
+        rel = Path(dirpath).relative_to(staging).as_posix()
+        out |= {(rel, f[: -len(SUFFIX)]) for f in files if f.endswith(SUFFIX)}
+    return out
+
+
+def _write_atomic(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.part")
+    tmp.write_bytes(data)
+    tmp.replace(target)
+
+
+@dataclass
+class Report:
+    mode: str = ""                 # "full" | "changes"
+    selected_mailboxes: int = 0
+    written: int = 0
+    unchanged: int = 0
+    removed: int = 0
+    failed: int = 0
+    bytes: int = 0
+    seconds: float = 0.0
+    state_saved: bool = False
+    failures: list[str] = field(default_factory=list)
+
+
+def _desired(session: _jmap.Session, selected: Mapping[str, str]) -> set[Staged]:
+    return {(path, email_id)
+            for mid, path in selected.items()
+            for email_id in session.query({"inMailbox": mid})}
+
+
+def _execute(session: _jmap.Session, staging: Path, plan: Plan, report: Report,
+             *, dry_run: bool) -> None:
+    for item in sorted(plan.remove):
+        target = staged_path(staging, item)
+        if target.is_symlink() or target.exists():
+            report.removed += 1
             if not dry_run:
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                if link.is_symlink() or link.exists():
-                    link.unlink()
-                link.symlink_to(msg)
-            linked += 1
-    return linked, unchanged
+                target.unlink()
+    todo = sorted(i for i in plan.write if not staged_path(staging, i).exists())
+    report.unchanged += len(plan.write) - len(todo)
+    if dry_run:
+        report.written += len(todo)
+        return
+    blobs = {str(e["id"]): str(e["blobId"])
+             for e in session.get(sorted({i for _, i in todo}), ["id", "blobId"])}
+
+    def fetch(item: Staged) -> tuple[Staged, bytes | None, str]:
+        blob = blobs.get(item[1])
+        if blob is None:
+            return item, None, "gone from the server"
+        try:
+            return item, session.download(blob), ""
+        except _jmap.JmapError as exc:
+            return item, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for item, data, why in pool.map(fetch, todo):
+            if data is None:
+                report.failed += 1
+                report.failures.append(f"{item[0]}/{item[1]}: {why}")
+                continue
+            _write_atomic(staged_path(staging, item), data)
+            report.written += 1
+            report.bytes += len(data)
 
 
-def prune_broken(staging_dir: Path, *, dry_run: bool) -> int:
-    """Remove dangling staging symlinks (mbsync renamed/removed the source on a
-    flag change). pkm skips broken symlinks anyway (SPEC §13.4), but pruning
-    keeps the staging tree honest."""
-    if not staging_dir.exists():
-        return 0
-    n = 0
-    for p in staging_dir.rglob("*"):
-        if p.is_symlink() and not p.exists():  # exists() follows the link
-            if not dry_run:
-                p.unlink()
-            n += 1
-    return n
+def sync(session: _jmap.Session, staging: Path, include: Sequence[str],
+         exclude: Sequence[str], *, dry_run: bool = False, sample: int | None = None,
+         rng: random.Random | None = None,
+         log: Callable[[str], None] = print) -> Report:
+    """Bring ``staging`` in line with the selected mailboxes. ``sample`` writes only that many
+    randomly chosen messages of a full plan, removes nothing and saves no state (a look at
+    the output before a full run)."""
+    t0 = time.monotonic()
+    report = Report()
+    selected = select_mailboxes(session.mailbox_paths(), include, exclude)
+    report.selected_mailboxes = len(selected)
+    state = read_state(staging)
+    plan: Plan | None = None
+    new_state = ""
+
+    if sample is None and state is not None and state_matches(state, session.account_id,
+                                                              selected):
+        try:
+            ch = session.changes(str(state["emailState"]))
+            boxes = {str(e["id"]): list((e.get("mailboxIds") or {}).keys())
+                     for e in session.get(list(ch.changed), ["id", "mailboxIds"])}
+            # a changed id that Email/get no longer returns was destroyed in between
+            gone = [*ch.destroyed, *(i for i in ch.changed if i not in boxes)]
+            plan, new_state, report.mode = plan_changes(boxes, gone, selected), ch.new_state, \
+                "changes"
+        except _jmap.CannotCalculateChangesError:
+            log("  server cannot calculate changes from the stored state: full resync")
+
+    if plan is None:
+        new_state = session.email_state()  # read BEFORE listing: changes meanwhile replay next run
+        plan = plan_full(_desired(session, selected), present_files(staging))
+        report.mode = "full"
+
+    if sample is not None:
+        pool = sorted(plan.write)
+        chosen = (rng or random.Random()).sample(pool, min(sample, len(pool)))
+        plan = Plan(write=frozenset(chosen))
+        log(f"  sampling {len(chosen)} of {len(pool)} message(s) a full run would write")
+
+    _execute(session, staging, plan, report, dry_run=dry_run)
+    if not dry_run and sample is None and report.failed == 0:
+        write_state(staging, {"version": STATE_VERSION, "accountId": session.account_id,
+                              "mailboxes": selected, "emailState": new_state})
+        report.state_saved = True
+    report.seconds = time.monotonic() - t0
+    return report
+
+
+def describe(report: Report, *, dry_run: bool = False) -> str:
+    per = (report.seconds / report.written) if report.written else 0.0
+    verb = "would write" if dry_run else "written"
+    return (f"{report.mode}: {report.selected_mailboxes} mailbox(es), +{report.written} {verb}"
+            f" ({report.bytes / 1e6:.1f} MB), {report.unchanged} unchanged, "
+            f"-{report.removed} removed, {report.failed} failed, {report.seconds:.1f}s "
+            f"({per:.2f}s/message), state {'saved' if report.state_saved else 'not saved'}")
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
-        "--manifest",
-        type=Path,
-        default=config.KB / "config/mail-corpus.yaml",
+        "--manifest", type=Path, default=config.KB / "config/mail-corpus.yaml",
         help="curation manifest (default: $LIFE_AGENT_KB/config/mail-corpus.yaml)",
     )
-    ap.add_argument(
-        "--prune",
-        action="store_true",
-        help="remove dangling staging symlinks before linking",
-    )
+    ap.add_argument("--staging-dir", type=Path, default=None,
+                    help="override the manifest's staging_dir (e.g. for --sample)")
     ap.add_argument("--dry-run", action="store_true", help="report, don't touch the fs")
+    ap.add_argument("--sample", type=int, default=None,
+                    help="write only N random messages; remove nothing, save no state")
+    ap.add_argument("--seed", type=int, default=None, help="seed for --sample")
     args = ap.parse_args()
 
     m = load_manifest(args.manifest)
-    maildir_root = Path(m["maildir_root"]).expanduser()
-    staging_dir = Path(m["staging_dir"]).expanduser()
+    staging = (args.staging_dir or Path(m["staging_dir"])).expanduser()
     include = list(m["include"])
     exclude = list(m.get("exclude") or [])
 
-    if not maildir_root.is_dir():
-        raise SystemExit(f"maildir_root does not exist: {maildir_root}")
-
     suffix = " (DRY RUN)" if args.dry_run else ""
-    print(f"manifest:     {args.manifest}")
-    print(f"maildir_root: {maildir_root}")
-    print(f"staging_dir:  {staging_dir}{suffix}")
+    print(f"manifest:    {args.manifest}")
+    print(f"staging_dir: {staging}{suffix}")
     print(f"include={include} exclude={exclude}")
-
-    if args.prune:
-        pruned = prune_broken(staging_dir, dry_run=args.dry_run)
-        print(f"pruned {pruned} dangling symlink(s)")
-
-    folders = discover_folders(maildir_root, include, exclude)
-    print(f"{len(folders)} folder(s) to bridge:")
-    total_linked = total_unchanged = 0
-    for f in folders:
-        linked, unchanged = link_folder(
-            f, maildir_root, staging_dir, dry_run=args.dry_run
-        )
-        total_linked += linked
-        total_unchanged += unchanged
-        print(f"  {f.relative_to(maildir_root)}: +{linked} linked, {unchanged} unchanged")
-    print(
-        f"done: {total_linked} linked, {total_unchanged} unchanged "
-        f"across {len(folders)} folder(s)"
-    )
+    try:
+        report = sync(_jmap.open_session(), staging, include, exclude, dry_run=args.dry_run,
+                      sample=args.sample, rng=random.Random(args.seed))
+    except (_jmap.JmapError, SelectionError) as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    print(describe(report, dry_run=args.dry_run))
+    for line in report.failures[:20]:
+        print(f"  ! {line}")
 
     print("\nRegister the staging tree with pkm (separate step), e.g.:")
     print(
-        f"  version: 1\n  sources:\n    - path: {str(staging_dir)!r}\n"
+        f"  version: 1\n  sources:\n    - path: {str(staging)!r}\n"
         f"      recursive: true\n      tags: [email]"
     )
-    return 0
+    return 1 if report.failed else 0
 
 
 if __name__ == "__main__":

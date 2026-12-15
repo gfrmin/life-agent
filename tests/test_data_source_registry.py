@@ -59,8 +59,7 @@ roots:
     path: /data/photoprism
     enabled: false
   - id: mail
-    kind: maildir
-    path: /data/mail
+    kind: jmap
     include: [INBOX]
     staging_dir: /tmp/staging/mail
     tags: [email]
@@ -90,6 +89,7 @@ def test_load_valid_registry(tmp_path: Path) -> None:
 
     assert reg.roots[1].enabled is False  # explicit
     assert reg.roots[2].staging_dir == Path("/tmp/staging/mail")
+    assert reg.roots[2].path == Path("/tmp/staging/mail")  # a jmap root's staging stands in
 
 
 def test_missing_file_fails(tmp_path: Path) -> None:
@@ -104,6 +104,14 @@ def test_missing_file_fails(tmp_path: Path) -> None:
         ("version: 1\nroots: []\n", "non-empty `roots`"),
         ("version: 1\nroots:\n  - {id: a, kind: bogus, path: /x}\n", "unknown kind"),
         ("version: 1\nroots:\n  - {id: a, kind: filetree}\n", "required string field 'path'"),
+        # the Maildir is a backup and is never read: the old kind fails, naming its successor
+        ("version: 1\nroots:\n  - {id: m, kind: maildir, path: /x, include: [INBOX]}\n",
+         "retired kind 'maildir'.*kind: jmap"),
+        ("version: 1\nroots:\n  - {id: m, kind: jmap, include: [INBOX]}\n",
+         "needs a `staging_dir`"),
+        ("version: 1\nroots:\n  - {id: m, kind: jmap, staging_dir: /s}\n", "needs an `include`"),
+        ("version: 1\nroots:\n  - {id: m, kind: jmap, path: /x, staging_dir: /s, "
+         "include: [INBOX]}\n", "takes no `path`"),
         (
             "version: 1\nroots:\n"
             "  - {id: dup, kind: filetree, path: /x}\n"
@@ -239,13 +247,13 @@ def test_bucket_undeclared_groups_by_top_dir_and_counts_ingestable() -> None:
 
 
 def test_discover_covers_staging_dirs(monkeypatch) -> None:
-    # A maildir root's staging tree (outside its `path`) must count as covered.
+    # A jmap root's staging tree must count as covered.
     import data_source_registry as dsr
 
     reg = Registry(
         version=1,
         roots=(
-            _root("mail", "/data/mail/acct", kind="maildir",
+            _root("mail", "/data/pkm/mail-staging", kind="jmap",
                   staging_dir=Path("/data/pkm/mail-staging")),
             _root("notes", "/data/notes"),
         ),
@@ -373,13 +381,13 @@ def test_guard_rejects_root_inside_pkm_store(monkeypatch, tmp_path: Path) -> Non
 def test_guard_allows_mail_root_whose_staging_is_sibling_of_store(
         monkeypatch, tmp_path: Path) -> None:
     # The pkm store is .../pkm/live; mail stages into .../pkm/mail-staging, a SIBLING
-    # of the store (not inside it). A maildir root's own path is the real Maildir,
-    # well outside any zone — so legitimate mail ingest must not trip the guard.
+    # of the store (not inside it). A jmap root's path IS its staging dir, outside any
+    # zone — so legitimate mail ingest must not trip the guard.
     store = tmp_path / "pkm" / "live"
     store.mkdir(parents=True)
     (tmp_path / "kb").mkdir()
     monkeypatch.setattr(config, "KB", tmp_path / "kb")
-    roots = (_root("mail", str(tmp_path / "mail" / "fastmail"), kind="maildir",
+    roots = (_root("mail", str(tmp_path / "pkm" / "mail-staging"), kind="jmap",
                    staging_dir=tmp_path / "pkm" / "mail-staging"),)
     assert_roots_ingestable(roots, pkm_config=_pkm_cfg(tmp_path, store))
 

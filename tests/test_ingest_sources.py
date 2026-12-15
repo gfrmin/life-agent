@@ -13,6 +13,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the fake JMAP server
 
 import ingest_sources  # noqa: E402
 
@@ -183,3 +184,53 @@ def test_a_drift_line_names_both_versions(tmp_path: Path) -> None:
     sends them back to the config to find out what to type."""
     line = ingest_sources.Drift("docling", "2.90.0", "2.96.1").line()
     assert "docling" in line and "2.90.0" in line and "2.96.1" in line
+
+
+# --- A jmap root: Fastmail mailboxes staged over JMAP, never a Maildir.
+
+def _jmap_root(staging: Path, include: tuple[str, ...]):
+    from data_source_registry import Root
+    return Root(id="mail", kind="jmap", path=staging, include=include, exclude=(),
+                tags=("email",), enabled=True, staging_dir=staging)
+
+
+def _fake_server():
+    from jmap_fake import FakeServer
+    boxes = [{"id": "mb-in", "name": "Inbox", "parentId": None}]
+    emails = {"E1": {"blobId": "B1", "mailboxIds": {"mb-in": True},
+                     "receivedAt": "2020-01-01T00:00:00Z"}}
+    return FakeServer(boxes, emails, {"B1": b"From: a\r\n\r\nbody\r\n"})
+
+
+def test_a_jmap_root_stages_eml_files_and_registers_the_tree(tmp_path: Path) -> None:
+    from jmap_fake import session
+    server, staging = _fake_server(), tmp_path / "mail-staging"
+    root = _jmap_root(staging, ("INBOX",))
+    got = ingest_sources.build_jmap_staging(root, dry_run=False,
+                                            session_fn=lambda: session(server))
+    assert got == staging
+    assert (staging / "Inbox" / "E1.eml").read_bytes().startswith(b"From: a")
+    assert root.resolves()                       # its staging dir's parent exists here
+
+
+def test_a_jmap_root_with_a_failed_download_fails_the_root(tmp_path: Path) -> None:
+    import pytest
+    from data_source_registry import RegistryError
+    from jmap_fake import session
+    server = _fake_server()
+    server.fail_blobs = {"B1"}
+    root = _jmap_root(tmp_path / "s", ("Inbox",))
+    with pytest.raises(RegistryError, match="failed to download"):
+        ingest_sources.build_jmap_staging(root, dry_run=False,
+                                          session_fn=lambda: session(server))
+
+
+def test_a_jmap_root_naming_no_mailbox_fails_the_root(tmp_path: Path) -> None:
+    import pytest
+    from data_source_registry import RegistryError
+    from jmap_fake import session
+    server = _fake_server()
+    root = _jmap_root(tmp_path / "s", ("Trips",))
+    with pytest.raises(RegistryError, match="names no mailbox"):
+        ingest_sources.build_jmap_staging(root, dry_run=True,
+                                          session_fn=lambda: session(server))

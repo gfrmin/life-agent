@@ -55,14 +55,17 @@ roots:
     tags: [documents]
     enabled: true
 
-  # A Maildir account. The `maildir` adapter reuses mail_bridge.py's folder
-  # discovery + .eml symlinking; pkm ingests the .eml tree via its email producer.
+  # Fastmail mailboxes, read over JMAP (never from a local Maildir). The `jmap`
+  # adapter (mail_bridge.py) downloads each message in the included mailboxes as
+  # <staging_dir>/<mailbox path>/<email id>.eml, incrementally (Email/changes from
+  # the last run's state); pkm ingests the .eml tree via its email producer. The
+  # token is read from FASTMAIL_TOKEN (env, then gnome-keyring), never from here.
   - id: mail
-    kind: maildir
-    path: /data/mail/example-account   # the dir whose children are mail folders
-    include: [INBOX, Sent]             # folders relative to path (each has cur/)
-    exclude: ["Archive/*/git"]         # drop machine-generated noise
-    staging_dir: /data/staging/mail    # where the .eml symlink tree is written
+    kind: jmap                         # no `path`: the source is the server
+    include: [Inbox, Sent]             # mailbox paths ("Archive/2019"); case-insensitive,
+                                       # nested mailboxes come along
+    exclude: ["Archive/*/git"]         # globs over mailbox paths: drop machine noise
+    staging_dir: /data/staging/mail    # where the .eml tree is written (outside the KB)
     tags: [email]
     enabled: true
 
@@ -79,7 +82,14 @@ roots:
 # life_agent.core.config.data_sources() and life_agent.trips.mailbox.configured_query().
 trips:
   ingest:
-    # notmuch query selecting booking mail. The breadth is deliberate: a false positive is a
-    # wasted parse (extract returns []), never a wrong record. Placeholders only — the REAL
-    # value lives in $LIFE_AGENT_KB/config/data-sources.yaml, never in this repo:
-    query: 'folder:Trips or to:<kayak-ingest-address> or (from:/<booking-domains>/ and subject:/<booking-signal>/)'
+    # The JMAP selection of booking mail (trips/jmap.py documents it): ANY clause selects a
+    # message; within a clause EVERY key must hold. Keys: from, to, cc, recipient (To, Cc or
+    # Bcc), subject, text, inMailbox (a mailbox path), after, before (YYYY-MM-DD). Text keys
+    # are the server's contains-match, not a regex. The breadth is deliberate: a false
+    # positive is a wasted parse (extract returns []), never a wrong record. Placeholders
+    # only — the REAL value lives in $LIFE_AGENT_KB/config/data-sources.yaml:
+    select:
+      - inMailbox: Trips
+      - recipient: <kayak-ingest-address>
+      - from: <booking-domain>
+        subject: <booking-signal>

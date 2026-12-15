@@ -86,13 +86,14 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def _cmd_ingest_mail(args: argparse.Namespace) -> int:
-    from life_agent.trips import mailbox
+    from life_agent.trips import jmap, mailbox
     try:
-        query = args.query or mailbox.configured_query()
-    except mailbox.IngestConfigError as exc:
+        selection = (jmap.parse_select(json.loads(args.select)) if args.select
+                     else mailbox.configured_selection())
+    except (mailbox.IngestConfigError, jmap.SelectionError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    stats = mailbox.ingest_query(query, limit=args.limit, dry_run=args.dry_run)
+    stats = mailbox.ingest_selection(selection, limit=args.limit, dry_run=args.dry_run)
     verb = "would ingest" if args.dry_run else "ingested"
     print(f"{verb} {stats.reservations} reservation(s) from "
           f"{stats.messages_with_yield}/{stats.selected} message(s); "
@@ -154,7 +155,9 @@ def _build_parser() -> argparse.ArgumentParser:
     lp.add_argument("--limit", type=int, default=None)
     lp.set_defaults(func=_cmd_list)
     mp = sub.add_parser("ingest-mail")
-    mp.add_argument("--query", default=None)
+    mp.add_argument("--select", default=None,
+                    help="a selection as JSON (one clause or a list); default: "
+                         "trips.ingest.select in data-sources.yaml")
     mp.add_argument("--dry-run", action="store_true")
     mp.add_argument("--limit", type=int, default=None)
     mp.set_defaults(func=_cmd_ingest_mail)
