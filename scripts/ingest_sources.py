@@ -114,15 +114,27 @@ def _staging_dir(root: Root) -> Path:
     return root.staging_dir or (config.KB / "staging" / root.id)
 
 
+def held_message_ids(pkm_root: Path) -> frozenset[str]:
+    """The Message-IDs (normalised as mail_bridge compares them) of the mail the pkm store
+    already holds, from whatever corpus it came: a message already there is not staged again,
+    because its JMAP bytes would make it a second source (pkm.mail_index)."""
+    return mail_bridge.held_ids(pkm_root)
+
+
 def build_jmap_staging(root: Root, *, dry_run: bool,
-                       session_fn: Callable[[], Any] = open_session) -> Path:
+                       session_fn: Callable[[], Any] = open_session,
+                       known_message_ids: frozenset[str] = frozenset()) -> Path:
     """Stage the included Fastmail mailboxes over JMAP as a ``.eml`` tree (mail_bridge.sync).
     Returns the staging directory to register with pkm. A failed download fails the root:
-    pkm must not be told the corpus is complete when it is not."""
+    pkm must not be told the corpus is complete when it is not. ``known_message_ids`` (as
+    written or normalised) are messages pkm already holds; they are not staged."""
     staging = _staging_dir(root)
+    known = frozenset(m for m in map(mail_bridge.normalise_message_id, known_message_ids)
+                      if m)
     try:
         report = mail_bridge.sync(session_fn(), staging, list(root.include),
-                                  list(root.exclude), dry_run=dry_run)
+                                  list(root.exclude), dry_run=dry_run,
+                                  known_message_ids=known)
     except (JmapError, mail_bridge.SelectionError) as e:
         raise RegistryError(f"{root.id}: {e}") from e
     print(f"  {root.id}: {mail_bridge.describe(report, dry_run=dry_run)} -> {staging}")
@@ -132,14 +144,16 @@ def build_jmap_staging(root: Root, *, dry_run: bool,
     return staging
 
 
-def entries_for_root(root: Root, *, dry_run: bool) -> list[dict]:
+def entries_for_root(root: Root, *, dry_run: bool,
+                     known_message_ids: frozenset[str] = frozenset()) -> list[dict]:
     """sources.yaml entries for one enabled root."""
     if root.kind == "filetree":
         files = enumerate_filetree(root)
         print(f"  {root.id}: {len(files)} file(s) under {root.path}")
         return [_entry(str(p), root.tags) for p in files]
     if root.kind == "jmap":
-        staging = build_jmap_staging(root, dry_run=dry_run)
+        staging = build_jmap_staging(root, dry_run=dry_run,
+                                     known_message_ids=known_message_ids)
         entry = _entry(str(staging), root.tags)
         entry["recursive"] = True
         return [entry]
@@ -391,9 +405,12 @@ def main() -> int:
             print(f"  ! {root.id}: optional root not present here ({root.path}) — SKIPPED")
         enabled = [r for r in enabled if r not in absent]
         print(f"promoting {len(enabled)} enabled root(s) into {sources_yaml}:")
+        known = (held_message_ids(pkm_root) if any(r.kind == "jmap" for r in enabled)
+                 else frozenset())
         new_entries: list[dict] = []
         for root in enabled:
-            new_entries.extend(entries_for_root(root, dry_run=args.dry_run))
+            new_entries.extend(entries_for_root(root, dry_run=args.dry_run,
+                                                known_message_ids=known))
 
         existing = _load_existing(sources_yaml)
         merged = merge_entries(existing, new_entries)

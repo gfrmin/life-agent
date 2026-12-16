@@ -60,6 +60,8 @@ roots:
   # <staging_dir>/<mailbox path>/<email id>.eml, incrementally (Email/changes from
   # the last run's state); pkm ingests the .eml tree via its email producer. The
   # token is read from FASTMAIL_TOKEN (env, then gnome-keyring), never from here.
+  # A message pkm already holds (by Message-ID, from any corpus) is not staged again:
+  # its JMAP bytes would make it a second source (pkm/mail_index.py).
   - id: mail
     kind: jmap                         # no `path`: the source is the server
     include: [Inbox, Sent]             # mailbox paths ("Archive/2019"); case-insensitive,
