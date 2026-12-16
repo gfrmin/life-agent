@@ -59,16 +59,13 @@ bin/ask-live "when does my passport expire?"
 bin/ask-live "how do I make money?"
 ```
 
-**The bridge is not optional.** Every ask goes through it: `bin/ask-live` and the Telegram
-bot both drive one loop (route → retrieve → probe → extract → **decide**) against
+**The bridge is not optional.** Every ask goes through it: `bin/ask-live` drives one loop (route → retrieve → probe → extract → **decide**) against
 `127.0.0.1:8798`, and the decider that ranks the actions runs there. With nothing
 listening you get *"No answer asserted — the decider is unavailable"* — which is the
 system refusing to answer rather than guessing, but it looks like a broken install. Run it
-in a second terminal (`bin/answer-bridge`), or install the unit once and forget it:
+in a second terminal (`bin/answer-bridge`) and check it:
 
 ```bash
-ln -s "$PWD"/packaging/life-agent-bridge.service ~/.config/systemd/user/   # PII-OK: standard XDG + repo-relative paths
-systemctl --user daemon-reload && systemctl --user enable --now life-agent-bridge
 curl -s 127.0.0.1:8798/ready        # {"status": "ok", "decider": {"kind": "host", ...}}
 ```
 

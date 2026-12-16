@@ -28,7 +28,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
-from life_agent.core import ask_client, secret
+from life_agent.core import secret
 from life_agent.reach import matrix, telegram
 from life_agent.tasks import commands, store
 
@@ -80,10 +80,6 @@ INTENTS: tuple[tuple[str, str, str], ...] = (
     ("completed",
      '{"action": "completed"}',
      'Done this week: "completed"'),
-    ("question",
-     '{"action": "question", "question": "the user\'s question, verbatim"}',
-     'Ask: "what is my Israeli tax ID?" — answered from your documents with citations; '
-     "reply g/b to grade it"),
     ("help",
      '{"action": "help"}',
      'Help: "help" or "?"'),
@@ -91,23 +87,6 @@ INTENTS: tuple[tuple[str, str, str], ...] = (
      '{"action": "chat", "response": "your conversational reply"}',
      "Anything else: I'll just chat"),
 )
-
-# The last know-mode decision the owner can grade — one binding, most recent answer only
-# (session state on the transport, not truth: the decision + verdict live behind the bridge;
-# ask-live's /react covers deferred grading of anything older).
-LAST_DECISION_ID: str | None = None
-
-# The one-bit verdict vocabulary (reaction-loop economics: g/b, never prose).
-_VERDICTS = {"g": "good", "good": "good", "👍": "good",
-             "b": "bad", "bad": "bad", "👎": "bad"}
-
-
-def verdict_valence(text: str) -> str | None:
-    """Map a bare one-bit verdict message to its valence, or None if the message is
-    anything else (then the normal NLU parses it). Deterministic — a verdict never
-    round-trips through the model."""
-    return _VERDICTS.get(text.strip().lower())
-
 
 # "done 12", "later #12": a task by its number, read by rule. A tap must never depend on a
 # model (issue #221): these are the commands a door's tap stands in for, so they are
@@ -150,7 +129,7 @@ Rules:
 - If the user says "move 5 to next", use "move" with the task_id and list.
 - If the user says "later 3" or "not today 3" with no date, use "later" with the task_id: it only takes the task off today's focus.
 - If the user says "postpone 3 to friday", "push 3 to next week" or "3 for someday", that is a date or a list: use "move" with the task_id, the list ("scheduled" with the due_date, or "someday"), never "later".
-- If the user asks a question about their life, documents, dates, people, or facts — e.g. "what is my passport number?", "when does my lease end?" — use "question" with the question verbatim. Task commands always take precedence over "question".
+- If the user asks a question about their life, documents, dates, people, or facts — e.g. "what is my passport number?" — use "chat" and say briefly that you only manage tasks and cannot look things up.
 - For greetings and small talk, use "chat" with a brief friendly response.
 - Parse relative dates: "tomorrow" = next day, "next monday" = the coming Monday, etc.
 - If ambiguous, prefer "add" to inbox — better to capture than to lose."""
@@ -283,22 +262,6 @@ def handle_action(parsed: dict[str, Any], user_id: int, identity: str | None = N
         examples = "\n".join(f"• {help_line}" for _, _, help_line in INTENTS)
         return f"I'm Jarvis, your GTD assistant. You can:\n{examples}"
 
-    if action == "question":
-        # The know mode, from the act surface (interaction contract: asking about your
-        # life is *know*, whatever transport carried it): the executor read-path answers
-        # with citations; the returned decision_id is what the next bare g/b binds to.
-        global LAST_DECISION_ID
-        q = str(parsed.get("question") or "").strip()
-        if not q:
-            return "What would you like to know?"
-        r = ask_client.answer(q)
-        reply = r.text
-        decision_id = r.decision_id
-        LAST_DECISION_ID = decision_id
-        if decision_id:
-            reply += "\n\nReply g (good) or b (bad) to grade this answer."
-        return reply
-
     if action == "chat":
         return str(parsed.get("response", "I'm here to help with your tasks."))
 
@@ -331,8 +294,7 @@ def _heartbeat() -> None:
         log.warning("Heartbeat ping failed: %s", e)
 
 
-# One message at a time, whichever transport carried it: they share the task store and the
-# one pending grade (LAST_DECISION_ID).
+# One message at a time, whichever transport carried it: they share the task store.
 _ONE_AT_A_TIME = threading.Lock()
 
 
@@ -341,16 +303,7 @@ def respond(
     identity: str | None = None,
 ) -> str:
     """The reply to one message of the owner's, whichever transport carried it."""
-    global LAST_DECISION_ID
     with _ONE_AT_A_TIME:
-        # A bare one-bit verdict binds to the last know-mode answer without a model
-        # round-trip (deterministic, reaction-loop economics). With no pending answer it
-        # falls through to the ordinary NLU.
-        valence = verdict_valence(text)
-        if valence and LAST_DECISION_ID:
-            answer = ask_client.react(LAST_DECISION_ID, valence)
-            LAST_DECISION_ID = None
-            return answer
         quick = quick_command(text)
         if quick:  # a task by its number: no model is asked
             return handle_action(quick, user_id, identity)
