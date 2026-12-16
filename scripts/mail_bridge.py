@@ -308,7 +308,7 @@ def sync(session: _jmap.Session, staging: Path, include: Sequence[str],
     """Bring ``staging`` in line with the selected mailboxes. ``sample`` writes only that many
     randomly chosen messages of a full plan, removes nothing and saves no state (a look at
     the output before a full run). ``known_message_ids`` (normalised) are messages pkm already
-holds; they are not staged."""
+    holds; they are not staged."""
     t0 = time.monotonic()
     report = Report()
     selected = select_mailboxes(session.mailbox_paths(), include, exclude)
