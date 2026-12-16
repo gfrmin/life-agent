@@ -190,3 +190,71 @@ def test_sample_writes_only_a_random_few_and_saves_no_state(tmp_path: Path) -> N
                   rng=random.Random(1), log=_quiet)
     assert rep.written == 2 and len(_tree(staging)) == 2
     assert not rep.state_saved and not mb.state_path(staging).exists()
+
+
+# --- messages pkm already holds (by Message-ID) -------------------------------------- #
+
+
+def _with_ids(server: FakeServer) -> FakeServer:
+    for i, e in enumerate(sorted(server.emails)):
+        server.emails[e]["messageId"] = [f"m{i}@example.org"]
+    return server
+
+
+def test_normalise_message_id_strips_brackets_and_space() -> None:
+    assert mb.normalise_message_id("  <abc@example.org>\n") == "abc@example.org"
+    assert mb.normalise_message_id("abc@example.org") == "abc@example.org"
+    assert mb.normalise_message_id(" <> ") == ""
+
+
+def test_a_message_pkm_already_holds_is_not_downloaded(tmp_path: Path) -> None:
+    server, staging = _with_ids(_server()), tmp_path / "s"
+    rep = mb.sync(session(server), staging, ["Inbox"], [], log=_quiet,
+                  known_message_ids=frozenset({"m0@example.org"}))    # E0
+    assert _tree(staging) == {"Inbox/E4.eml"}
+    assert server.downloads == ["B4"]
+    assert rep.known == 1 and rep.written == 1 and rep.state_saved
+    assert "1 already in pkm" in mb.describe(rep)
+
+
+def test_a_message_without_a_message_id_is_always_staged(tmp_path: Path) -> None:
+    server, staging = _server(), tmp_path / "s"                  # no messageId anywhere
+    rep = mb.sync(session(server), staging, ["Inbox"], [], log=_quiet,
+                  known_message_ids=frozenset({"m0@example.org", ""}))
+    assert _tree(staging) == {"Inbox/E0.eml", "Inbox/E4.eml"} and rep.known == 0
+
+
+def test_an_incremental_run_skips_known_messages_too(tmp_path: Path) -> None:
+    server, staging = _with_ids(_server()), tmp_path / "s"
+    known = frozenset({"new@example.org"})
+    mb.sync(session(server), staging, ["Inbox"], [], log=_quiet, known_message_ids=known)
+    server.downloads.clear()
+    server.emails["E7"] = {**_email(7, "mb-in"), "messageId": ["new@example.org"]}
+    server.blobs["B7"] = b"raw-7"
+    server.bump("E7", "created")
+    rep = mb.sync(session(server), staging, ["Inbox"], [], log=_quiet,
+                  known_message_ids=known)
+    assert rep.mode == "changes" and rep.known == 1 and rep.written == 0
+    assert server.downloads == [] and "Inbox/E7.eml" not in _tree(staging)
+
+
+def test_dry_run_counts_known_messages_without_writing(tmp_path: Path) -> None:
+    server, staging = _with_ids(_server()), tmp_path / "s"
+    rep = mb.sync(session(server), staging, ["Inbox"], [], log=_quiet, dry_run=True,
+                  known_message_ids=frozenset({"m0@example.org"}))
+    assert rep.known == 1 and rep.written == 1 and not staging.exists()
+
+
+def test_held_in_pkm_reads_the_store_the_config_names(tmp_path: Path, monkeypatch) -> None:
+    cfg = tmp_path / "pkm.yaml"
+    cfg.write_text(f"root_dir: {tmp_path / 'store'}\n", encoding="utf-8")
+    monkeypatch.setattr(mb, "email_message_ids",
+                        lambda root: frozenset({"<a@x>", ""}) if root == tmp_path / "store"
+                        else frozenset())
+    assert mb.held_in_pkm(cfg, log=_quiet) == frozenset({"a@x"})
+
+
+def test_held_in_pkm_without_a_pkm_config_skips_nothing(tmp_path: Path) -> None:
+    lines: list[str] = []
+    assert mb.held_in_pkm(tmp_path / "none.yaml", log=lines.append) == frozenset()
+    assert "nothing skipped" in lines[0]

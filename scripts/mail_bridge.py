@@ -23,6 +23,12 @@ full resync removes every ``.eml`` under the staging dir that is not a selected 
 (symlinks included), so a leftover tree is cleaned rather than mixed in. A run with any
 failed download does not advance the state, so the next run retries it.
 
+**Already in pkm.** ``known_message_ids`` names messages pkm already holds (``ingest_sources.py``
+reads them from pkm's email artifacts). A message whose Message-ID is in it is not downloaded:
+the same message staged again would be a second pkm source, because pkm keys a source on its
+bytes, and the bytes differ by copy (the retired Maildir corpus carries mbsync's ``X-TUID``
+header and LF line endings; JMAP serves CRLF). A message with no Message-ID is always staged.
+
 The curation manifest is PII-bearing (real mailbox names can reveal personal context) and
 therefore lives OUTSIDE this public repo, at ``$LIFE_AGENT_KB/config/mail-corpus.yaml``.
 A fake example of the schema is at ``config/mail-corpus.example.yaml``. The same staging is
@@ -52,6 +58,7 @@ import yaml
 
 from life_agent.core import config
 from life_agent.core import jmap as _jmap
+from pkm.mail_index import email_message_ids
 
 STATE_VERSION = 1
 SUFFIX = ".eml"
@@ -118,6 +125,17 @@ def select_mailboxes(paths: Mapping[str, str], include: Sequence[str],
     if not chosen:
         raise SelectionError("include/exclude select no mailbox")
     return dict(sorted(chosen.items(), key=lambda kv: kv[1]))
+
+
+def normalise_message_id(raw: str) -> str:
+    """A Message-ID as compared here: no surrounding space or angle brackets. pkm records the
+    header as written (``<id@host>``); JMAP's ``messageId`` property has no brackets."""
+    return raw.strip().strip("<>").strip()
+
+
+def _message_id(email: Mapping[str, Any]) -> str:
+    ids = email.get("messageId") or []
+    return normalise_message_id(str(ids[0])) if ids else ""
 
 
 def staged_path(staging: Path, item: Staged) -> Path:
@@ -225,6 +243,7 @@ class Report:
     written: int = 0
     unchanged: int = 0
     removed: int = 0
+    known: int = 0                 # selected but already in pkm (by Message-ID): not staged
     failed: int = 0
     bytes: int = 0
     seconds: float = 0.0
@@ -239,7 +258,7 @@ def _desired(session: _jmap.Session, selected: Mapping[str, str]) -> set[Staged]
 
 
 def _execute(session: _jmap.Session, staging: Path, plan: Plan, report: Report,
-             *, dry_run: bool) -> None:
+             *, dry_run: bool, known_message_ids: frozenset[str] = frozenset()) -> None:
     for item in sorted(plan.remove):
         target = staged_path(staging, item)
         if target.is_symlink() or target.exists():
@@ -248,11 +267,18 @@ def _execute(session: _jmap.Session, staging: Path, plan: Plan, report: Report,
                 target.unlink()
     todo = sorted(i for i in plan.write if not staged_path(staging, i).exists())
     report.unchanged += len(plan.write) - len(todo)
+    if dry_run and not known_message_ids:
+        report.written += len(todo)
+        return
+    got = {str(e["id"]): e
+           for e in session.get(sorted({i for _, i in todo}), ["id", "blobId", "messageId"])}
+    held = {i for i, e in got.items() if (m := _message_id(e)) and m in known_message_ids}
+    report.known += sum(1 for _, i in todo if i in held)
+    todo = [item for item in todo if item[1] not in held]
     if dry_run:
         report.written += len(todo)
         return
-    blobs = {str(e["id"]): str(e["blobId"])
-             for e in session.get(sorted({i for _, i in todo}), ["id", "blobId"])}
+    blobs = {i: str(e["blobId"]) for i, e in got.items()}
 
     def fetch(item: Staged) -> tuple[Staged, bytes | None, str]:
         blob = blobs.get(item[1])
@@ -277,10 +303,12 @@ def _execute(session: _jmap.Session, staging: Path, plan: Plan, report: Report,
 def sync(session: _jmap.Session, staging: Path, include: Sequence[str],
          exclude: Sequence[str], *, dry_run: bool = False, sample: int | None = None,
          rng: random.Random | None = None,
-         log: Callable[[str], None] = print) -> Report:
+         log: Callable[[str], None] = print,
+         known_message_ids: frozenset[str] = frozenset()) -> Report:
     """Bring ``staging`` in line with the selected mailboxes. ``sample`` writes only that many
     randomly chosen messages of a full plan, removes nothing and saves no state (a look at
-    the output before a full run)."""
+    the output before a full run). ``known_message_ids`` (normalised) are messages pkm already
+    holds; they are not staged."""
     t0 = time.monotonic()
     report = Report()
     selected = select_mailboxes(session.mailbox_paths(), include, exclude)
@@ -313,7 +341,8 @@ def sync(session: _jmap.Session, staging: Path, include: Sequence[str],
         plan = Plan(write=frozenset(chosen))
         log(f"  sampling {len(chosen)} of {len(pool)} message(s) a full run would write")
 
-    _execute(session, staging, plan, report, dry_run=dry_run)
+    _execute(session, staging, plan, report, dry_run=dry_run,
+             known_message_ids=known_message_ids)
     if not dry_run and sample is None and report.failed == 0:
         write_state(staging, {"version": STATE_VERSION, "accountId": session.account_id,
                               "mailboxes": selected, "emailState": new_state})
@@ -327,8 +356,28 @@ def describe(report: Report, *, dry_run: bool = False) -> str:
     verb = "would write" if dry_run else "written"
     return (f"{report.mode}: {report.selected_mailboxes} mailbox(es), +{report.written} {verb}"
             f" ({report.bytes / 1e6:.1f} MB), {report.unchanged} unchanged, "
-            f"-{report.removed} removed, {report.failed} failed, {report.seconds:.1f}s "
+            f"-{report.removed} removed, {report.known} already in pkm, "
+            f"{report.failed} failed, {report.seconds:.1f}s "
             f"({per:.2f}s/message), state {'saved' if report.state_saved else 'not saved'}")
+
+
+def held_ids(pkm_root: Path) -> frozenset[str]:
+    """The normalised Message-IDs of the mail the pkm store at ``pkm_root`` already holds."""
+    return frozenset(m for m in map(normalise_message_id, email_message_ids(pkm_root)) if m)
+
+
+def held_in_pkm(pkm_config: Path, log: Callable[[str], None] = print) -> frozenset[str]:
+    """The normalised Message-IDs the pkm store named by ``pkm_config`` already holds. No
+    pkm config means no store, so nothing is skipped (and that is said)."""
+    if not pkm_config.exists():
+        log(f"no pkm config at {pkm_config}: no store to compare against, nothing skipped")
+        return frozenset()
+    root = (yaml.safe_load(pkm_config.read_text(encoding="utf-8")) or {}).get("root_dir")
+    if not isinstance(root, str):
+        raise SystemExit(f"error: pkm config {pkm_config} has no string root_dir")
+    held = held_ids(Path(root).expanduser())
+    log(f"pkm already holds {len(held)} message(s) by Message-ID; they are not staged")
+    return held
 
 
 def main() -> int:
@@ -344,6 +393,9 @@ def main() -> int:
     ap.add_argument("--sample", type=int, default=None,
                     help="write only N random messages; remove nothing, save no state")
     ap.add_argument("--seed", type=int, default=None, help="seed for --sample")
+    ap.add_argument("--pkm-config", type=Path, default=config.PKM_CONFIG,
+                    help="pkm config whose store's mail is not staged again "
+                         "(default: $PKM_CONFIG)")
     args = ap.parse_args()
 
     m = load_manifest(args.manifest)
@@ -357,7 +409,8 @@ def main() -> int:
     print(f"include={include} exclude={exclude}")
     try:
         report = sync(_jmap.open_session(), staging, include, exclude, dry_run=args.dry_run,
-                      sample=args.sample, rng=random.Random(args.seed))
+                      sample=args.sample, rng=random.Random(args.seed),
+                      known_message_ids=held_in_pkm(args.pkm_config))
     except (_jmap.JmapError, SelectionError) as exc:
         raise SystemExit(f"error: {exc}") from exc
     print(describe(report, dry_run=args.dry_run))

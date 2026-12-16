@@ -234,3 +234,25 @@ def test_a_jmap_root_naming_no_mailbox_fails_the_root(tmp_path: Path) -> None:
     with pytest.raises(RegistryError, match="names no mailbox"):
         ingest_sources.build_jmap_staging(root, dry_run=True,
                                           session_fn=lambda: session(server))
+
+
+def test_a_jmap_root_skips_mail_pkm_already_holds(tmp_path: Path) -> None:
+    from jmap_fake import session
+    server = _fake_server()
+    server.emails["E1"]["messageId"] = ["held@example.org"]
+    root = _jmap_root(tmp_path / "s", ("Inbox",))
+    ingest_sources.build_jmap_staging(root, dry_run=False, session_fn=lambda: session(server),
+                                      known_message_ids=frozenset({"<held@example.org>"}))
+    assert not (tmp_path / "s" / "Inbox" / "E1.eml").exists() and server.downloads == []
+
+
+def test_held_message_ids_come_from_the_pkm_store_normalised(tmp_path: Path,
+                                                             monkeypatch) -> None:
+    seen: list[Path] = []
+
+    def fake(root: Path) -> frozenset[str]:
+        seen.append(root)
+        return frozenset({"<a@x>", " b@y "})
+    monkeypatch.setattr(ingest_sources.mail_bridge, "email_message_ids", fake)
+    assert ingest_sources.held_message_ids(tmp_path) == frozenset({"a@x", "b@y"})
+    assert seen == [tmp_path]
