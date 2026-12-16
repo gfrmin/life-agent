@@ -6,11 +6,13 @@ paths, ports and ids, and the wrapper does the environment resolution.
 
 | unit | wrapper | what it is |
 |---|---|---|
-| `jarvis.service` | `bin/jarvis` | the Telegram reach channel |
+| `jarvis.service` | `bin/jarvis` | the reach channel for tasks (the door's room; Telegram when on) |
 | `gtd-web.service` | `bin/gtd-web` | the GTD board (`:8797`) |
-| `trips-web.service` | `bin/trips-web` | the trips timeline, read-only (`:8800`) |
-| `life-agent-bridge.service` | `bin/answer-bridge` | the ask read path and its decider (`:8798`) |
 | `daily-digest.{service,timer}` | `bin/daily-digest` | the scheduled briefing |
+
+The bridge (`bin/answer-bridge`) and the trips timeline (`bin/trips-web`) had units here
+until 2026-12-16, when the owner retired ask/decide and trips from production; the units
+are in git history.
 | `production-readout.{service,timer}` | `bin/production-readout` | the weekly calibration readout |
 
 The two timer wrappers share an optional
