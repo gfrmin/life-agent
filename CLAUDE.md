@@ -6,7 +6,7 @@ the standing principles.
 
 ## What this is
 
-A personal assistant over your own documents (mail, files). Ask it a question over Telegram or
+A personal assistant over your own documents (mail, files). Ask it a question from
 the CLI and it returns one of:
 
 - an answer **from your documents**, with the citation and the credence it was committed at;
@@ -52,7 +52,7 @@ src/pkm/          the KB: sources → content-addressed, cited artifacts (SPEC-f
                   docs/pkm/SPEC.md and src/pkm/CLAUDE.md before touching it)
 src/life_agent/   core/ (retrieval shaping, posterior, utility, pricing, the decider in
                   decide.py + decider.py, executor), bridge/ (:8798 evidence server +
-                  /decide), reach/ (Telegram), tasks/ (GTD, event-sourced), trips/
+                  /decide), reach/ (the digest and its tells to the owner's inbox), trips/
 eval/             score.py → SCOREBOARD.md; sets.yaml pins each set by sha256
 scripts/          entry points (ask, ingest_sources, production_readout,
                   atm_bench/)
