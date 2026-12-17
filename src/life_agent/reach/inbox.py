@@ -38,7 +38,8 @@ from typing import Any, Protocol
 from inbox_protocol import LIMITS, Inbox, Refused, Unwell, fits, ident, plain
 
 CREDENTIAL = "inbox_token"  # the systemd credential's name: the token, one line
-PREFIX = "list"  # every morning list's id starts "list."
+PREFIX = "scans"  # every morning tell's id starts "scans."
+OLD_PREFIX = "list"  # the old task lists' ids ("Your list for ..."): withdrawn on sight
 NOT_CONFIGURED = "no inbox configured"
 AGAIN_AT_MOST = 50  # how many ids of one content are tried past a withdrawn one
 MORE = "… and {n} more lines"
@@ -92,8 +93,9 @@ def the_list(digest: str, title: str) -> dict[str, Any]:
 
 
 def tell(digest: str, title: str, inbox: Box) -> str:
-    """Put today's list, then withdraw the earlier ones still open. What happened, in one
-    line. Raises what the put raises; never what a withdrawal does."""
+    """Put today's tell, then withdraw the earlier ones still open (an old task list among
+    them). What happened, in one line. Raises what the put raises; never what a withdrawal
+    does."""
     item = the_list(digest, title)
     first = ident(PREFIX, item)
     name, state = first, inbox.put(first, item)
@@ -109,7 +111,8 @@ def tell(digest: str, title: str, inbox: Box) -> str:
         raise RuntimeError(f"{said}: no list is open")
     gone: list[str] = []
     try:
-        earlier = [n for n in inbox.items() if n.startswith(f"{PREFIX}.") and n != name]
+        earlier = [n for n in inbox.items()
+                   if n.startswith((f"{PREFIX}.", f"{OLD_PREFIX}.")) and n != name]
         gone = [n for n in earlier if inbox.withdraw(n) is not None]
     except (Unwell, Refused, ValueError) as error:  # never into today's tell
         return f"{said}; earlier lists not withdrawn: {type(error).__name__}: {str(error)[:120]}"
@@ -128,15 +131,17 @@ def hand_over(digest: str, title: str, inbox: Box | None = None) -> tuple[bool, 
         return False, f"not told: {type(error).__name__}: {str(error)[:200]}"
 
 
-def withdraw_lists(inbox: Box | None = None) -> tuple[bool, str]:
-    """On a day with nothing to tell: send nothing, and withdraw every list still open, so
-    no earlier tell (an old task list among them) waits on the inbox page. Whether that
+def withdraw_lists(inbox: Box | None = None, *, scans: bool) -> tuple[bool, str]:
+    """On a day with nothing to tell: send nothing, and withdraw every old task list still
+    open, so none waits on the inbox page; and the scans tells too only when ``scans`` (the
+    caller knows there are none waiting, not merely that it cannot tell). Whether that
     worked, and what happened, in one line. Never raises: the caller decides."""
+    prefixes = (f"{OLD_PREFIX}.", f"{PREFIX}.") if scans else (f"{OLD_PREFIX}.",)
     try:
         box = inbox or configured()
         if box is None:
             return False, NOT_CONFIGURED
-        still = [n for n in box.items() if n.startswith(f"{PREFIX}.")]
+        still = [n for n in box.items() if n.startswith(prefixes)]
         gone = [n for n in still if box.withdraw(n) is not None]
         return True, f"nothing to tell; withdrew {', '.join(gone)}" if gone else "nothing to tell"
     except (Exception, SystemExit) as error:  # never into the caller

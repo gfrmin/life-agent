@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,7 @@ class Stub:
 @pytest.fixture(autouse=True)
 def scans_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     """A day with something to say: the digest's one line."""
-    monkeypatch.setattr(reach_digest, "scans_waiting", lambda: (2, "https://review.example.test"))
+    monkeypatch.setattr(reach_digest, "scans_status", lambda: (2, "https://review.example.test"))
 
 
 def _run_digest(monkeypatch: pytest.MonkeyPatch, stub: Stub) -> None:
@@ -87,8 +88,8 @@ def test_the_digest_puts_exactly_one_tell(monkeypatch: pytest.MonkeyPatch) -> No
     _run_digest(monkeypatch, stub)
     assert [kind for kind, _ in stub.asked if kind == "put"] == ["put"]
     ((name, item),) = stub.items_put.items()
-    assert name.startswith("list.")
-    assert item["title"] == "Photo scans to review: 2"  # what it is, not "your list"
+    assert name.startswith("scans.")
+    assert item["title"].startswith("Photo scans to review: 2 (")  # what it is, not "your list"
     assert item["body"] == "PHOTO SCANS: 2 waiting for review at https://review.example.test"
     assert "options" not in item  # a tell: nothing to choose
 
@@ -101,7 +102,8 @@ def test_the_tell_is_never_urgent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_same_list_again_is_the_same_tell_and_the_earlier_lists_are_withdrawn() -> None:
-    stub = Stub({"list.0000000000000000": "open", "other.1": "open"})
+    stub = Stub({"list.0000000000000000": "open", "scans.0000000000000000": "open",
+                 "other.1": "open"})
     inbox.tell("UP NEXT:\n  [1] x", TITLE, stub)
     inbox.tell("UP NEXT:\n  [1] x", TITLE, stub)
     assert len(stub.items_put) == 1  # the id is made from the content
@@ -126,9 +128,9 @@ def test_a_list_he_has_seen_is_left_seen_and_nothing_withdrawn() -> None:
     inbox.tell("UP NEXT:\n  [1] x", TITLE, stub)
     (seen,) = stub.showing
     stub.state[seen] = "seen"
-    stub.state["list.other"] = "open"
+    stub.state["scans.other"] = "open"
     said = inbox.tell("UP NEXT:\n  [1] x", TITLE, stub)
-    assert "seen" in said and stub.showing == {"list.other": "open"}
+    assert "seen" in said and stub.showing == {"scans.other": "open"}
 
 
 def test_a_put_that_leaves_no_list_open_fails_the_tell() -> None:
@@ -175,22 +177,58 @@ def test_a_list_that_fits_is_whole() -> None:
 # --- a day with nothing to tell ------------------------------------------------------------
 
 
-def test_a_day_without_scans_withdraws_the_last_list_and_puts_nothing(
+def _day(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
+    class Day(date):
+        @classmethod
+        def today(cls) -> date:  # type: ignore[override]
+            return day
+
+    monkeypatch.setattr(reach_digest, "date", Day)
+
+
+def test_the_same_count_on_the_next_day_is_a_new_tell_and_a_retry_the_same_day_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the day out of the title, the same count gave the same id: once he had marked
+    it seen, every later batch of that size was put under the seen id, never shown."""
+    stub = Stub()
+    _day(monkeypatch, date(2026, 12, 17))
+    _run_digest(monkeypatch, stub)
+    _run_digest(monkeypatch, stub)  # a retry the same day: the same item
+    (first,) = stub.items_put
+    stub.state[first] = "seen"
+    _day(monkeypatch, date(2026, 12, 18))
+    _run_digest(monkeypatch, stub)  # the same count the next day: a new item, shown
+    assert len(stub.items_put) == 2
+    assert stub.showing == {next(n for n in stub.items_put if n != first): "open"}
+
+
+def test_a_day_without_scans_withdraws_the_last_old_list_and_puts_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The last old task list ("Your list for ...") must not wait on his inbox page until a
-    day with scans: a day with nothing to tell withdraws every list still open."""
-    monkeypatch.setattr(reach_digest, "scans_waiting", lambda: None)
+    day with scans; a scans tell stays while the count is unknown."""
+    monkeypatch.setattr(reach_digest, "scans_status", lambda: None)
     stub = Stub({"list.0000000000000000": "open", "list.1111111111111111": "seen",
+                 "scans.2222222222222222": "open", "other.1": "open"})
+    _run_digest(monkeypatch, stub)
+    assert [kind for kind, _ in stub.asked if kind == "put"] == []
+    # the old list goes; a seen one stays seen; the scans tell and others' items stay
+    assert stub.showing == {"scans.2222222222222222": "open", "other.1": "open"}
+
+
+def test_a_fresh_zero_withdraws_the_scans_tell_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reach_digest, "scans_status", lambda: (0, "https://review.example.test"))
+    stub = Stub({"list.0000000000000000": "open", "scans.2222222222222222": "open",
                  "other.1": "open"})
     _run_digest(monkeypatch, stub)
     assert [kind for kind, _ in stub.asked if kind == "put"] == []
-    assert stub.showing == {"other.1": "open"}  # only ours goes; a seen one stays seen
+    assert stub.showing == {"other.1": "open"}
 
 
 def test_a_day_without_scans_and_no_list_open_withdraws_nothing() -> None:
     stub = Stub({"other.1": "open"})
-    assert inbox.withdraw_lists(stub) == (True, "nothing to tell")
+    assert inbox.withdraw_lists(stub, scans=True) == (True, "nothing to tell")
     assert [kind for kind, _ in stub.asked if kind == "withdraw"] == []
 
 
@@ -199,7 +237,7 @@ def test_a_withdrawal_on_an_empty_day_that_fails_is_said_not_raised() -> None:
         def items(self) -> dict[str, str]:
             raise inbox_protocol.Unwell("status 503")
 
-    done, said = inbox.withdraw_lists(Down())
+    done, said = inbox.withdraw_lists(Down(), scans=True)
     assert not done and "Unwell" in said
 
 
