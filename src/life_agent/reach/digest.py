@@ -61,6 +61,14 @@ def build_digest() -> tuple[str, str] | None:
 def main() -> None:
     digest = build_digest()
     if digest is None:
+        # Nothing to say: send nothing, but withdraw any list still open, so an earlier tell
+        # (the last old task list among them) does not wait on his inbox page for a day
+        # with scans. An inbox the box does not name holds nothing of ours to withdraw; one
+        # that cannot be reached fails the run, and systemd tries again.
+        done, said = inbox.withdraw_lists()
+        print(f"inbox: {said}", file=sys.stdout if done else sys.stderr)
+        if not done and said != inbox.NOT_CONFIGURED:
+            sys.exit(1)
         return
     title, line = digest
     # The inbox is where the morning line goes, and the only place: a line that did not

@@ -1,7 +1,7 @@
 """Content-keyed reservation identity — keyed on the booked thing, NOT its provenance.
 
-Mirrors tasks.events.assertion_identity: two observations of the same booking (Kayak export
-vs the airline's own email) share an identity and dedupe. Confirmation number and vendor
+Two observations of the same booking (Kayak export vs the airline's own email) share an
+identity and dedupe. Confirmation number and vendor
 eventId are deliberately excluded — a confirmation number is neither necessary (58% coverage)
 nor sufficient (one reference covers an outbound + a return); eventId is pure provenance.
 """

@@ -126,3 +126,18 @@ def hand_over(digest: str, title: str, inbox: Box | None = None) -> tuple[bool, 
         return True, tell(digest, title, box)
     except (Exception, SystemExit) as error:  # never into the caller
         return False, f"not told: {type(error).__name__}: {str(error)[:200]}"
+
+
+def withdraw_lists(inbox: Box | None = None) -> tuple[bool, str]:
+    """On a day with nothing to tell: send nothing, and withdraw every list still open, so
+    no earlier tell (an old task list among them) waits on the inbox page. Whether that
+    worked, and what happened, in one line. Never raises: the caller decides."""
+    try:
+        box = inbox or configured()
+        if box is None:
+            return False, NOT_CONFIGURED
+        still = [n for n in box.items() if n.startswith(f"{PREFIX}.")]
+        gone = [n for n in still if box.withdraw(n) is not None]
+        return True, f"nothing to tell; withdrew {', '.join(gone)}" if gone else "nothing to tell"
+    except (Exception, SystemExit) as error:  # never into the caller
+        return False, f"not withdrawn: {type(error).__name__}: {str(error)[:200]}"

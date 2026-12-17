@@ -64,9 +64,27 @@ def test_a_day_without_scans_sends_nothing_and_succeeds(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     told = _told(monkeypatch)
+    monkeypatch.setattr(reach_digest.inbox, "withdraw_lists", lambda: (True, "nothing to tell"))
     reach_digest.main()  # returns: no SystemExit
     assert told == []
-    assert capsys.readouterr().out == ""
+    assert "nothing to tell" in capsys.readouterr().out
+
+
+def test_a_day_without_scans_and_no_inbox_named_succeeds_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    reach_digest.main()  # INBOX_URL unset (conftest): nothing of ours to withdraw
+    assert reach_digest.inbox.NOT_CONFIGURED in capsys.readouterr().err
+
+
+def test_a_day_without_scans_whose_withdrawal_fails_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reach_digest.inbox, "withdraw_lists",
+                        lambda: (False, "not withdrawn: Unwell: status 503"))
+    with pytest.raises(SystemExit) as stopped:
+        reach_digest.main()
+    assert stopped.value.code == 1
 
 
 def test_a_day_with_scans_tells_the_inbox_the_line(monkeypatch: pytest.MonkeyPatch) -> None:

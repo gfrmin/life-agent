@@ -172,6 +172,37 @@ def test_a_list_that_fits_is_whole() -> None:
     assert inbox.the_list("UP NEXT:\n  [1] x\n", TITLE)["body"] == "UP NEXT:\n  [1] x"
 
 
+# --- a day with nothing to tell ------------------------------------------------------------
+
+
+def test_a_day_without_scans_withdraws_the_last_list_and_puts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last old task list ("Your list for ...") must not wait on his inbox page until a
+    day with scans: a day with nothing to tell withdraws every list still open."""
+    monkeypatch.setattr(reach_digest, "scans_waiting", lambda: None)
+    stub = Stub({"list.0000000000000000": "open", "list.1111111111111111": "seen",
+                 "other.1": "open"})
+    _run_digest(monkeypatch, stub)
+    assert [kind for kind, _ in stub.asked if kind == "put"] == []
+    assert stub.showing == {"other.1": "open"}  # only ours goes; a seen one stays seen
+
+
+def test_a_day_without_scans_and_no_list_open_withdraws_nothing() -> None:
+    stub = Stub({"other.1": "open"})
+    assert inbox.withdraw_lists(stub) == (True, "nothing to tell")
+    assert [kind for kind, _ in stub.asked if kind == "withdraw"] == []
+
+
+def test_a_withdrawal_on_an_empty_day_that_fails_is_said_not_raised() -> None:
+    class Down(Stub):
+        def items(self) -> dict[str, str]:
+            raise inbox_protocol.Unwell("status 503")
+
+    done, said = inbox.withdraw_lists(Down())
+    assert not done and "Unwell" in said
+
+
 # --- what fails the run ---------------------------------------------------------------
 
 

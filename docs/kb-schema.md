@@ -31,8 +31,8 @@ in your `PKM_CONFIG` yaml.)
 - **`tasks/`** — the task list this repo kept until 2026-12-17, when the owner's tasks moved
   to another list and its code was deleted: `events.jsonl` (the append-only event ledger,
   his history, kept and read by nothing here), `gtd.db` (its SQLite read-model, a fold of
-  that ledger) and `state.md` (now one line saying the tasks are kept elsewhere, which ask
-  ingests in place of the old task text).
+  that ledger) and `state.md` (now one line saying the tasks are kept elsewhere: ask writes and
+  ingests it at every path the pkm root declares for the old task state).
 - **`jarvis/jarvis.db`** — the legacy pre-event-sourcing task store, kept **read-only** as a
   natural pre-cutover snapshot.
 - **`ocr-cache/`** — on-demand OCR results from `scripts/needle.sh` (cached, re-used).

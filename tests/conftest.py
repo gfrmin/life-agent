@@ -1,10 +1,9 @@
 """Shared fixtures for life-agent's top-level test suite.
 
-Hermetic by default: no test may read or write the live KB. ``ask.main()`` replaces the
-task state document before connecting (scripts/ask.py, ensure_tasks_moved), so any test that
-reaches it without this redirection would write and re-ingest into the owner's LIVE KB and
-catalogue mid-suite. The redirected document sits in a directory that does not exist, so
-there is nothing to replace; tests that need one override it (tests/test_ask_tasks_moved.py).
+Hermetic by default: no test may read or write the live KB or the live pkm root. ``ask.main()``
+replaces the task state at every path the pkm root declares for it before connecting
+(scripts/ask.py, ensure_tasks_moved); the scratch root below declares none, so there is
+nothing to replace. Tests that need one build their own root (tests/test_ask_tasks_moved.py).
 """
 
 from __future__ import annotations
@@ -12,13 +11,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-import life_agent.core as C
-
-
-@pytest.fixture(autouse=True)
-def _hermetic_task_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(C, "TASKS_STATE", tmp_path / "hermetic-tasks" / "state.md")
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +33,7 @@ def _hermetic_scans_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 def _hermetic_decisions_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The M2 driver's §6.5 unavailability record (and any leaf left unstubbed) appends to
     ``config.DECISIONS_LOG`` — which, un-redirected, is the owner's LIVE calibration
-    ledger. Same rule as the task state above: hermetic by default; a test that needs a
+    ledger. Same rule as the pkm root below: hermetic by default; a test that needs a
     real path overrides it itself."""
     from life_agent.core import config as CFG
 

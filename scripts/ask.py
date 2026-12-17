@@ -16,9 +16,9 @@ grammar as the REPL:
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import logging
+import os
 import readline  # noqa: F401  -- enables line editing / history at the input() prompts
 import sys
 from dataclasses import dataclass
@@ -388,16 +388,28 @@ def ask_once(question: str, k: int) -> None:
 
 
 # --- the owner's tasks: kept elsewhere now ---------------------------------- #
-# The task list this repo kept is gone; the owner's tasks are on another list. Its state
-# document, which pkm had ingested, is replaced by one line saying so, at the same declared
-# path: pkm serves only the path-current version of a path (SPEC §15.4), so after the
-# replacement no task text is retrievable and a question about tasks finds this line. No
-# keyword check: the line is a document like any other, ranked by the one argmax. Nothing
-# silent: the outcome is printed from this table (drift-gated in tests/test_ask_tasks_moved.py).
+# The task list this repo kept is gone; the owner's tasks are on another list. pkm had
+# ingested its state document, declared in the pkm root's manifest under the tag below
+# (only ask ever declared that tag), possibly at more than one path. Each such path gets one
+# line saying the tasks are kept elsewhere, and is re-ingested: pkm serves only the
+# path-current version of a path (SPEC §15.4), so after the replacement no task text is
+# retrievable and a question about tasks finds this line. No keyword check: the line is a
+# document like any other, ranked by the one argmax.
+#
+# Done is what the catalogue says, never what is on disk: a path is replaced when a search
+# for the line finds it at that path (the line is path-current there and indexed). An ask
+# killed mid-way (Ctrl-C included) leaves the path not replaced, and the next ask does it.
+# Nothing silent: every outcome is printed from REFRESH_NOTES (drift-gated in
+# tests/test_ask_tasks_moved.py).
+TASKS_TAG = "gtd"
 TASKS_MOVED = "The owner's tasks are no longer kept here: they are on another list now.\n"
 REFRESH_NOTES: dict[str, str] = {
-    "replaced": "task state replaced: the tasks are kept elsewhere now",
-    "failed": "task state replacement failed ({error}) — answering over the corpus as-is",
+    "replaced": "task state replaced at {path}: the tasks are kept elsewhere now",
+    "absent": ("task state at {path} not replaced: its directory is absent and its parent "
+               "is empty (a drive not mounted?); old task text stays retrievable there "
+               "until it is"),
+    "unchecked": "task state not checked ({error}) — answering over the corpus as-is",
+    "failed": "task state replacement failed at {path} ({error}) — answering over the corpus as-is",
     "blocked": ("task state replacement blocked: {n} recorded derivation(s) still awaiting "
                 "catalogue reconciliation — not extracting (an extract sweeps unregistered "
                 "artefacts); answering over the corpus as-is"),
@@ -413,35 +425,54 @@ class _RefreshBlockedError(Exception):
         self.n = n
 
 
-def tasks_moved_pending() -> bool:
-    """True while the state document is not yet the one line. Where no task list was ever
-    kept (no tasks directory in the KB) there is nothing to replace. Never raises."""
-    state = C.TASKS_STATE
-    if not state.parent.is_dir():
-        return False
-    try:
-        return state.read_text(encoding="utf-8") != TASKS_MOVED
-    except (OSError, ValueError):  # absent, unreadable or corrupt: not yet replaced
-        return True
-
-
-def _ensure_declared(root: Path, state: Path) -> None:
-    """Idempotently declare the state doc in the pkm manifest (SPEC §8.1)."""
+def declared_task_states(root: Path) -> list[Path]:
+    """Every path the pkm root's manifest declares under TASKS_TAG, as ingest spells it
+    (absolute, symlinks not resolved: two aliases of one file are two paths to pkm)."""
     from pkm.ingest import sources_yaml_path
 
     manifest = sources_yaml_path(root)
-    data: Any = None
-    if manifest.exists():
-        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        data = {"version": 1, "sources": []}
-    sources = data.setdefault("sources", [])
-    declared = str(state)
-    if any(isinstance(e, dict) and e.get("path") == declared for e in sources):
-        return
-    sources.append({"path": declared, "tags": ["tasks"]})
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    if not manifest.exists():
+        return []
+    data: Any = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    entries = data.get("sources", []) if isinstance(data, dict) else []
+    return [Path(os.path.abspath(Path(str(e["path"])).expanduser())) for e in entries
+            if isinstance(e, dict) and "path" in e and TASKS_TAG in (e.get("tags") or [])]
+
+
+def moved_text(path: Path) -> str:
+    """The line, made unique to ``path`` by an HTML comment pandoc drops: pkm keeps one
+    source per content, so the same bytes at two paths would be path-current at only one,
+    and the old text would stay path-current at the other."""
+    return f"{TASKS_MOVED}\n<!-- {hashlib.sha256(str(path).encode()).hexdigest()[:16]} -->\n"
+
+
+def tasks_not_replaced(root: Path) -> list[Path]:
+    """The declared task-state paths at which the catalogue does not yet serve the line.
+    Opens the catalogue read-only; raises what opening it raises (a held lock)."""
+    from pkm.retrieval import search
+
+    declared = declared_task_states(root)
+    if not declared:
+        return []
+    with duckdb.connect(str(root / "catalogue.duckdb"), read_only=True) as conn:
+        conn.execute("INSTALL fts; LOAD fts;")
+        hits = search(conn, TASKS_MOVED, k=len(declared) + 20)
+    served = {h.source_path for h in hits if h.chunk_text.strip() == _plain(TASKS_MOVED)}
+    return [p for p in declared if str(p) not in served]
+
+
+def _plain(text: str) -> str:
+    """The line as pandoc's plain output gives it (it curls the apostrophe)."""
+    return text.strip().replace("'", "\u2019")
+
+
+def _may_create(directory: Path) -> bool:
+    """Whether a missing directory may be made: never inside an empty one, which is what an
+    unmounted drive's mount point is (writing there would make a shadow of the drive)."""
+    parent = directory
+    while not parent.exists():
+        parent = parent.parent
+    return parent.is_dir() and any(parent.iterdir())
 
 
 def _reingest_state(root: Path, state: Path) -> None:
@@ -454,15 +485,13 @@ def _reingest_state(root: Path, state: Path) -> None:
     from pkm.ingest import ingest_sources
     from pkm.retrieval import build_fts_index
 
-    _ensure_declared(root, state)
     ingest_sources(root, only_paths=[state])
     cfg = pkm_load_config(C.PKM_CONFIG)
     prefix = hashlib.sha256(state.read_bytes()).hexdigest()[:16]
     # Reconcile-or-refuse (SPEC §18.9 meets §6.2): the extract's orphan sweep removes every
     # file-complete artefact whose catalogue row lags. Register what is
-    # registerable NOW (the startup reconcile does not cover the REPL's per-question refresh),
-    # and if any registerable key is still pending, do not extract: the caller names it,
-    # un-stamps the state doc, and the next ask retries.
+    # registerable NOW, and if any registerable key is still pending, do not extract: the
+    # caller names it, and the next ask retries.
     D.reconcile(root)
     n_pending = D.pending_registerable(root)
     if n_pending:
@@ -473,31 +502,34 @@ def _reingest_state(root: Path, state: Path) -> None:
 
 
 def ensure_tasks_moved() -> None:
-    """Replace the state document with the one line and re-ingest it, once; a quiet no-op
-    after. The CALLER must hold no read-only catalogue connection (a writer and a reader
-    cannot coexist). Fail-open: never raises; the outcome is printed (REFRESH_NOTES)."""
-    if not tasks_moved_pending():
+    """Replace the task state with the line at every declared path the catalogue does not
+    yet serve it at, one path at a time (two aliases of one file are written and ingested in
+    turn). A quiet no-op once every path is replaced. The CALLER must hold no catalogue
+    connection. Fail-open: never raises an Exception (a KeyboardInterrupt goes through, and
+    the next ask finds the path not replaced); every outcome is printed (REFRESH_NOTES)."""
+    root = _pkm_root()
+    if root is None:
         return
-    state = C.TASKS_STATE
     try:
-        state.write_text(TASKS_MOVED, encoding="utf-8")
-        root = _pkm_root()
-        if root is None:
-            raise FileNotFoundError(f"unresolvable pkm root (config: {C.PKM_CONFIG})")
-        _reingest_state(root, state)
-        print(REFRESH_NOTES["replaced"])
-    except _RefreshBlockedError as e:
-        # refused, not failed: the document is taken away so the next ask tries again
-        with contextlib.suppress(OSError):
-            state.unlink(missing_ok=True)
-        print(REFRESH_NOTES["blocked"].format(n=e.n))
-    except Exception as e:  # fail-open by contract
-        # The one line on disk is what says "done": written before a re-ingest that then
-        # failed, it would read as done and the old task text would stay retrievable. So
-        # it is taken away, and the next ask tries again and names the failure again.
-        with contextlib.suppress(OSError):
-            state.unlink(missing_ok=True)
-        print(REFRESH_NOTES["failed"].format(error=e))
+        pending = tasks_not_replaced(root)
+    except Exception as e:  # a held lock, a missing catalogue: say so, answer as-is
+        print(REFRESH_NOTES["unchecked"].format(error=e))
+        return
+    for path in pending:
+        try:
+            if not path.parent.is_dir():
+                if not _may_create(path.parent):
+                    print(REFRESH_NOTES["absent"].format(path=path))
+                    continue
+                path.parent.mkdir(parents=True)
+            path.write_text(moved_text(path), encoding="utf-8")
+            _reingest_state(root, path)
+            print(REFRESH_NOTES["replaced"].format(path=path))
+        except _RefreshBlockedError as e:
+            print(REFRESH_NOTES["blocked"].format(n=e.n))
+            return
+        except Exception as e:  # fail-open by contract; the catalogue still says not done
+            print(REFRESH_NOTES["failed"].format(path=path, error=e))
 
 
 # --- teaching: opportunistically record an authoritative owner fact ------- #

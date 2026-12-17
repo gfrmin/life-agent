@@ -13,12 +13,6 @@ from typing import Any
 KB = Path(os.environ.get("LIFE_AGENT_KB", str(Path.home() / ".life-agent/kb"))).expanduser()
 PKM_CONFIG = Path(os.environ.get("PKM_CONFIG", "~/.config/life-agent/pkm.yaml")).expanduser()
 
-# --- the owner's tasks: kept elsewhere now ---
-# The task list this repo kept is gone. Its log stays in the KB as the owner's history, read
-# by nothing here. Its state document, once ingested into pkm, is replaced by one line saying
-# the tasks are kept elsewhere (scripts/ask.py, ensure_tasks_moved).
-TASKS_STATE = KB / "tasks" / "state.md"
-
 # --- Trips (the itinerary faculty) ---
 # Append-only event ledger (Observed/Superseded/Cancelled/Amended) — THE source of truth
 # for reservations, keyed on a content-derived reservation identity (not vendor eventId).

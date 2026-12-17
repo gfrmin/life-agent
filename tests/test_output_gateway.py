@@ -29,17 +29,3 @@ def test_kb_root_is_outside_the_repo(monkeypatch) -> None:
     from life_agent.core import config
 
     assert _outside_repo(config.KB)
-
-
-def test_the_task_state_document_is_outside_the_repo(monkeypatch, tmp_path) -> None:
-    # ask writes the task state's one line under $LIFE_AGENT_KB, never into the public tree.
-    import importlib
-
-    monkeypatch.setenv("LIFE_AGENT_KB", str(tmp_path))
-    import life_agent.core.config as cfg
-
-    importlib.reload(cfg)
-    try:
-        assert _outside_repo(cfg.TASKS_STATE)
-    finally:
-        importlib.reload(cfg)  # restore module-level paths for other tests
