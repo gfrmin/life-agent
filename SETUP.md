@@ -110,53 +110,19 @@ reads, so new chunks are searchable immediately — no separate `rebuild-index`
 step. (Running the `pkm` primitives by hand? Then `pkm rebuild-index` after
 `pkm chunk --backfill` is on you.)
 
-## 4. Optional: the task half (the task board + email→GTD)
+## 4. Optional: the morning digest
 
-Everything above is the **know** half — ask, get a cited answer. There is also
-an **act** half: a GTD task list you manage on a small web page, which your
-email can auto-file into. It is optional and layers on separately.
-
-```bash
-# a) the owner id the list is kept under (any number; set it once and keep it)
-export JARVIS_USER_ID=<a number>
-
-# b) serve the board (a long-running server on :8797 — supervise it however you
-#    like: packaging/gtd-web.service, tmux, whatever you already use).
-#    LIFE_AGENT_WEB_HOST / LIFE_AGENT_WEB_PORT change where it binds.
-bin/gtd-web
-```
-
-Add, sort, schedule and close tasks with buttons. Secrets resolve from the
-environment first, then gnome-keyring (`secret-tool`) if you have one — plain
-`export` is fine.
-
-**Email→GTD (optional, on top).** Once your mail is ingested into pkm (declare
-your mailboxes as a `kind: jmap` root in `data-sources.yaml`, step 3; mail is read
-from Fastmail over JMAP with the token under `FASTMAIL_TOKEN`, never from a local
-Maildir), `bin/mail-to-tasks` extracts
-**grounded** action items from new mail with the local model and files each one
-once into the GTD inbox, cited `[src:email <Message-ID>]`; you triage on
-the board. `--dry-run` previews without writing anything. Meant to run from a
-timer after your mail sync.
-
-**Morning digest (optional).** `bin/daily-digest` tells the today / overdue /
-due-today / up-next / inbox summary to your inbox (`INBOX_URL`), and on Telegram
-while `TELEGRAM_REACH=on`. Install the timer:
+`bin/daily-digest` tells the photo scans waiting for review (`SCANS_REVIEW_STATUS`, a status
+file written by a scans-review job) to your inbox (`INBOX_URL`, the credential `inbox_token`)
+as one tell, and sends nothing on a day with none. Install the timer:
 `ln -s "$PWD"/packaging/daily-digest.{service,timer} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now daily-digest.timer` <!-- PII-OK: standard XDG + repo-relative paths -->
 (07:00 daily, `Persistent=true` catches up a missed morning).
 
-The task ledger is an append-only event log (`tasks/events.jsonl`); the SQLite next to it is a
-rebuildable projection, safe to delete (see [`docs/kb-schema.md`](./docs/kb-schema.md)).
-
 ## 5. Day to day
 
-You interact in exactly **two places**; everything else runs on timers.
-
-- **To know — `bin/ask-live`.** One-shot for a quick question; run it bare for
-  a REPL session. One line grammar, identical in both: a plain question,
-  `/tell <fact about you>`, `/react <id> g|b`.
-- **To act — the task board (`bin/gtd-web`).** Capture and triage tasks with
-  buttons.
+You interact in **one place**, `bin/ask-live`; the digest runs on a timer. One-shot for a
+quick question; run it bare for a REPL session. One line grammar, identical in both: a plain
+question, `/tell <fact about you>`, `/react <id> g|b`.
 
 **The verdict prompt is how it gets better.** After each REPL answer, ask-live
 asks `[g]ood / [b]ad / Enter` — one bit, logged to a dated journal at

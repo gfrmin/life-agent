@@ -1,11 +1,9 @@
-"""The append-only event ledger the GTD task list and the trips timeline both fold out of.
+"""The append-only event ledger the trips timeline folds out of.
 
 One immutable :class:`Event` per entry, appended through :mod:`life_agent.core.jsonl_log`;
 corrections are new compensating entries, never edits, so ``truth = fold(events)`` is a pure,
-replayable function of the log. The vocabularies differ by faculty — ``asserted`` /
-``disposed`` for tasks (:mod:`life_agent.tasks.events`), ``observed`` / ``cancelled`` for trips
-(:mod:`life_agent.trips.events`) — and those modules hold the constructors and the fold
-that are theirs; ``superseded`` and ``amended`` mean the same in both and live here.
+replayable function of the log. The trips vocabulary — ``observed`` / ``cancelled`` — and its
+fold live in :mod:`life_agent.trips.events`; ``superseded`` and ``amended`` live here.
 """
 from __future__ import annotations
 
@@ -18,7 +16,7 @@ from typing import Any, Literal
 
 from life_agent.core import jsonl_log
 
-EventType = Literal["asserted", "disposed", "observed", "cancelled", "superseded", "amended"]
+EventType = Literal["observed", "cancelled", "superseded", "amended"]
 
 SEP = "\x1f"  # unit separator — never appears in normalised text
 
@@ -30,9 +28,9 @@ def now_iso() -> str:
 
 @dataclass(frozen=True)
 class Event:
-    """One immutable ledger entry concerning a single ``identity`` (a task assertion or a
-    reservation). The optional fields belong to one faculty each: ``valid_time`` to tasks;
-    ``received_at``, ``fidelity`` and ``source_id`` to trips."""
+    """One immutable ledger entry concerning a single ``identity`` (a reservation).
+    ``received_at``, ``fidelity`` and ``source_id`` are the trips fields; ``valid_time`` is
+    the task list's, which is gone, and stays only so a line's shape does not change."""
 
     type: EventType
     identity: str

@@ -996,9 +996,9 @@ def build_deps() -> BridgeDeps:
     loaded, so a running extraction never blocks the bridge and vice-versa), the extraction
     client, the owner profile, and a lazy u_bar (folded on first use). The decider is
     constructed last, off this same `_u_bar` (`_build_decider`)."""
-    from life_agent.tasks import read
-
-    root = read.pkm_root()
+    root = config.pkm_root()
+    if root is None:
+        raise FileNotFoundError(f"unresolvable pkm root (config: {config.PKM_CONFIG})")
     conn = duckdb.connect(str(root / "catalogue.duckdb"), read_only=True)
     conn.execute("INSTALL fts; LOAD fts;")
 

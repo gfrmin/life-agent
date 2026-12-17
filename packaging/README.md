@@ -6,13 +6,12 @@ paths, ports and ids, and the wrapper does the environment resolution.
 
 | unit | wrapper | what it is |
 |---|---|---|
-| `gtd-web.service` | `bin/gtd-web` | the GTD board (`:8797`), the reach channel for tasks |
-| `daily-digest.{service,timer}` | `bin/daily-digest` | the scheduled briefing |
+| `daily-digest.{service,timer}` | `bin/daily-digest` | the morning line (photo scans waiting for review) |
 | `production-readout.{service,timer}` | `bin/production-readout` | the weekly calibration readout |
 
 The bridge (`bin/answer-bridge`) and the trips timeline (`bin/trips-web`) had units here
 until 2026-12-16, when the owner retired ask/decide and trips from production, and the chat
-bot's until 2026-12-17; the units are in git history.
+bot's and the task board's (`gtd-web.service`) until 2026-12-17; the units are in git history.
 
 The two timer wrappers share an optional
 `HC_PING_URL` hook — when set, they ping `<url>/start` / `<url>` / `<url>/fail`
@@ -22,12 +21,12 @@ around the run, and a ping failure never fails the job.
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"                            # from anywhere in the repo
-ln -s "$PWD"/packaging/gtd-web.service ~/.config/systemd/user/   # PII-OK: standard XDG + repo-relative paths
-systemctl --user daemon-reload && systemctl --user enable --now gtd-web.service
+ln -s "$PWD"/packaging/daily-digest.{service,timer} ~/.config/systemd/user/   # PII-OK: standard XDG + repo-relative paths
+systemctl --user daemon-reload && systemctl --user enable --now daily-digest.timer
 ```
 
 A `cp`-installed unit is a second copy free to drift, and this directory stops being the
-source. That is not hypothetical here: `gtd-web.service` and `trips-web.service` ran as
+source. That is not hypothetical here: the task board's and trips' units (since deleted) ran as
 real files on one host for a month, with a different `ExecStart` and the owner's Telegram
 id inlined, while these tracked copies said otherwise. Nothing detected it, because
 nothing can — two copies with no link between them have no mechanism to disagree loudly.
@@ -39,15 +38,15 @@ specifier for the user's home. Everything else resolves at runtime from the **gi
 `.env`**, which each `bin/` wrapper sources before exec:
 
 ```
-LIFE_AGENT_KB=...       PKM_CONFIG=...       JARVIS_USER_ID=...
+LIFE_AGENT_KB=...       PKM_CONFIG=...
 ```
 
 ### The trap that caused the drift, written down so it stops recurring
 
 Under `loginctl enable-linger`, a `systemd --user` service starts with a **locked
 gnome-keyring**. Anything resolving a secret through `secret-tool` therefore fails at boot
-with no obvious cause — for the owner id, `tasks.store.owner_user_id()` exits with
-`set JARVIS_USER_ID (env or keyring)`.
+with no obvious cause (the task board's owner-id lookup did exactly that, until it was
+deleted).
 
 So "it resolves from the keyring" is true interactively and false under a linger-started
 service. Put the value in `.env`. A deployment that hits this and works around it by

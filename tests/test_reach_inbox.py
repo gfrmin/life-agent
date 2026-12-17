@@ -1,4 +1,4 @@
-"""The inbox (reach/inbox.py): the morning list told to the owner's inbox as one tell a
+"""The inbox (reach/inbox.py): the morning line told to the owner's inbox as one tell a
 day, never urgent, and nothing handed to the door. Against a stub inbox: no network. Every
 address here is a synthetic stand-in (``*.example.test``)."""
 
@@ -15,9 +15,7 @@ import pytest
 
 from life_agent.reach import digest as reach_digest
 from life_agent.reach import inbox
-from life_agent.tasks import commands, store
 
-USER = 12345
 DAY = date(2026, 1, 2)
 # gfrmin/inbox-protocol v1.1.0's src/inbox_protocol.py: the client this repo depends on
 CLIENT_SHA256 = "d0a278f390a2f0c504db5f54f1499c2acfcf79497c98b0a8a5f455834f181437"
@@ -63,11 +61,9 @@ class Stub:
 
 
 @pytest.fixture(autouse=True)
-def temp_gtd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store, "DB_PATH", tmp_path / "tasks.db")
-    monkeypatch.setattr(commands, "LEDGER_PATH", tmp_path / "events.jsonl")
-    store.init_db()
-    monkeypatch.setenv("JARVIS_USER_ID", str(USER))
+def scans_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A day with something to say: the digest's one line."""
+    monkeypatch.setattr(reach_digest, "scans_waiting", lambda: (2, "https://review.example.test"))
 
 
 def _run_digest(monkeypatch: pytest.MonkeyPatch, stub: Stub) -> None:
@@ -88,19 +84,17 @@ def test_the_installed_client_is_the_pinned_file() -> None:
 
 
 def test_the_digest_puts_exactly_one_tell(monkeypatch: pytest.MonkeyPatch) -> None:
-    commands.add(USER, "A task", is_today=True)
     stub = Stub()
     _run_digest(monkeypatch, stub)
     assert [kind for kind, _ in stub.asked if kind == "put"] == ["put"]
     ((name, item),) = stub.items_put.items()
     assert name.startswith("list.")
     assert item["title"].startswith("Your list for ")
-    assert "A task" in item["body"] and "TODAY'S FOCUS:" in item["body"]
+    assert item["body"] == "PHOTO SCANS: 2 waiting for review at https://review.example.test"
     assert "options" not in item  # a tell: nothing to choose
 
 
 def test_the_tell_is_never_urgent(monkeypatch: pytest.MonkeyPatch) -> None:
-    commands.add(USER, "A task", is_today=True)
     stub = Stub()
     _run_digest(monkeypatch, stub)
     ((_, item),) = stub.items_put.items()
@@ -183,7 +177,6 @@ def test_a_list_that_fits_is_whole() -> None:
 
 
 def test_a_list_the_inbox_did_not_take_fails_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    commands.add(USER, "A task", is_today=True)
 
     class Down(Stub):
         def put(self, name: str, item: Any) -> str:
@@ -197,7 +190,6 @@ def test_a_list_the_inbox_did_not_take_fails_the_run(monkeypatch: pytest.MonkeyP
 def test_with_no_inbox_url_nothing_is_sent_and_the_run_says_so(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    commands.add(USER, "A task", is_today=True)
     assert inbox.configured() is None
     with pytest.raises(SystemExit) as stopped:
         reach_digest.main()

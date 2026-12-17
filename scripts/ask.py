@@ -39,9 +39,6 @@ import life_agent.core.derivations as D
 import life_agent.core.outcomes as O
 import life_agent.core.reactions as R
 import life_agent.owner as owner
-import life_agent.tasks.closed as closed_list
-import life_agent.tasks.events as ev
-import life_agent.tasks.knowledge as knowledge
 from life_agent.core import config as CFG
 from life_agent.core.retrieval import connect
 
@@ -390,18 +387,20 @@ def ask_once(question: str, k: int) -> None:
     capture(question, text, cards, scores, audit)
 
 
-# --- GTD: the act ledger's knowledge projection, refreshed on demand ------- #
-# Before a question is answered, if the GTD ledger has
-# moved past its projected state document, re-project and re-ingest it — the
-# degenerate (deterministic, near-zero-cost) case of derive-when-stale, so the
-# decision is simply "always derive". Nothing silent: the outcome is printed
-# from this single-source table (drift-gated in tests/test_ask_gtd_refresh.py).
+# --- the owner's tasks: kept elsewhere now ---------------------------------- #
+# The task list this repo kept is gone; the owner's tasks are on another list. Its state
+# document, which pkm had ingested, is replaced by one line saying so, at the same declared
+# path: pkm serves only the path-current version of a path (SPEC §15.4), so after the
+# replacement no task text is retrievable and a question about tasks finds this line. No
+# keyword check: the line is a document like any other, ranked by the one argmax. Nothing
+# silent: the outcome is printed from this table (drift-gated in tests/test_ask_tasks_moved.py).
+TASKS_MOVED = "The owner's tasks are no longer kept here: they are on another list now.\n"
 REFRESH_NOTES: dict[str, str] = {
-    "refreshed": "gtd state refreshed @ event {n}",
-    "failed": "gtd state refresh failed ({error}) — answering over the corpus as-is",
-    "blocked": ("gtd state refresh blocked: {n} recorded derivation(s) still awaiting catalogue "
-                "reconciliation — not extracting (an extract sweeps unregistered artefacts); "
-                "answering over the corpus as-is"),
+    "replaced": "task state replaced: the tasks are kept elsewhere now",
+    "failed": "task state replacement failed ({error}) — answering over the corpus as-is",
+    "blocked": ("task state replacement blocked: {n} recorded derivation(s) still awaiting "
+                "catalogue reconciliation — not extracting (an extract sweeps unregistered "
+                "artefacts); answering over the corpus as-is"),
 }
 
 
@@ -414,24 +413,16 @@ class _RefreshBlockedError(Exception):
         self.n = n
 
 
-def gtd_stale() -> bool:
-    """Cheap staleness check — ledger bytes vs the stamp in the state doc.
-    No ledger (GTD unused) is never stale; a missing or unstamped doc is."""
-    if not C.TASKS_LEDGER.exists():
+def tasks_moved_pending() -> bool:
+    """True while the state document is not yet the one line. Where no task list was ever
+    kept (no tasks directory in the KB) there is nothing to replace. Never raises."""
+    state = C.TASKS_STATE
+    if not state.parent.is_dir():
         return False
     try:
-        sha = hashlib.sha256(C.TASKS_LEDGER.read_bytes()).hexdigest()
-        text = C.TASKS_STATE.read_text(encoding="utf-8")
-    except (OSError, ValueError):  # unreadable/corrupt (incl. UnicodeDecodeError) = stale
+        return state.read_text(encoding="utf-8") != TASKS_MOVED
+    except (OSError, ValueError):  # absent, unreadable or corrupt: not yet replaced
         return True
-    try:
-        is_closed = closed_list.closed()
-    except closed_list.TasksClosedValueError as e:
-        # ask never raises over the task list: it says what is wrong and answers as-is
-        print(REFRESH_NOTES["failed"].format(error=e))
-        return False
-    return (knowledge.parse_stamp(text) != (sha, knowledge.RENDER_VERSION)
-            or knowledge.stamped_closed(text) != is_closed)
 
 
 def _ensure_declared(root: Path, state: Path) -> None:
@@ -448,7 +439,7 @@ def _ensure_declared(root: Path, state: Path) -> None:
     declared = str(state)
     if any(isinstance(e, dict) and e.get("path") == declared for e in sources):
         return
-    sources.append({"path": declared, "tags": ["gtd", "tasks"]})
+    sources.append({"path": declared, "tags": ["tasks"]})
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
@@ -481,36 +472,31 @@ def _reingest_state(root: Path, state: Path) -> None:
         build_fts_index(wconn)
 
 
-def ensure_gtd_fresh() -> None:
-    """Project + re-ingest the GTD state when stale; quiet no-op when fresh.
-    The CALLER must hold no read-only catalogue connection (a writer and a
-    reader cannot coexist — same contract as the REPL's reconnect). Fail-open: never
-    raises; the outcome is printed (REFRESH_NOTES), never silent."""
-    if not gtd_stale():
+def ensure_tasks_moved() -> None:
+    """Replace the state document with the one line and re-ingest it, once; a quiet no-op
+    after. The CALLER must hold no read-only catalogue connection (a writer and a reader
+    cannot coexist). Fail-open: never raises; the outcome is printed (REFRESH_NOTES)."""
+    if not tasks_moved_pending():
         return
+    state = C.TASKS_STATE
     try:
-        events = ev.load(C.TASKS_LEDGER)
-        knowledge.write_state(C.TASKS_LEDGER, C.TASKS_STATE)
+        state.write_text(TASKS_MOVED, encoding="utf-8")
         root = _pkm_root()
         if root is None:
             raise FileNotFoundError(f"unresolvable pkm root (config: {C.PKM_CONFIG})")
-        _reingest_state(root, C.TASKS_STATE)
-        print(REFRESH_NOTES["refreshed"].format(n=len(events)))
+        _reingest_state(root, state)
+        print(REFRESH_NOTES["replaced"])
     except _RefreshBlockedError as e:
-        # refused, not failed: un-stamped (the next ask retries after another reconcile),
-        # named with the count — never a silent extract over unregistered artefacts
+        # refused, not failed: the document is taken away so the next ask tries again
         with contextlib.suppress(OSError):
-            C.TASKS_STATE.unlink(missing_ok=True)
+            state.unlink(missing_ok=True)
         print(REFRESH_NOTES["blocked"].format(n=e.n))
     except Exception as e:  # fail-open by contract
-        # The stamp is the freshness oracle and write_state runs BEFORE the
-        # re-ingest, so a failure here must un-stamp the doc: a stamped doc
-        # whose ingest failed would read as fresh, the retry would never
-        # happen, and every answer in the window would silently serve stale
-        # catalogue state. Un-stamped, the next question retries and the
-        # failure is re-named each time — degraded, never silent.
+        # The one line on disk is what says "done": written before a re-ingest that then
+        # failed, it would read as done and the old task text would stay retrievable. So
+        # it is taken away, and the next ask tries again and names the failure again.
         with contextlib.suppress(OSError):
-            C.TASKS_STATE.unlink(missing_ok=True)
+            state.unlink(missing_ok=True)
         print(REFRESH_NOTES["failed"].format(error=e))
 
 
@@ -527,18 +513,6 @@ def remember(fact: str) -> None:
 
 
 # --- REPL ----------------------------------------------------------------- #
-def _reconnect_or_none() -> duckdb.DuckDBPyConnection | None:
-    """Reopen the read-only catalogue after a write; None (named) if an extraction grabbed
-    it meanwhile — invariant 3, never a traceback."""
-    try:
-        return connect()
-    except duckdb.Error as e:
-        if not _is_lock_error(str(e)):
-            raise
-        print("corpus locked by extraction — REPL closing; rerun bin/ask-live in a moment")
-        return None
-
-
 def repl(conn: duckdb.DuckDBPyConnection, k: int) -> None:
     print(f"ask anything about your life — the grammar:\n{grammar_text()}\n")
     while True:
@@ -562,16 +536,6 @@ def repl(conn: duckdb.DuckDBPyConnection, k: int) -> None:
             react(p.did, p.valence)
             continue
         assert p.kind == "ask", p.kind  # parse_line's kind space is closed
-        if gtd_stale():
-            # A reader and a writer cannot coexist: close, refresh, reopen.
-            conn.close()
-            try:
-                ensure_gtd_fresh()
-            finally:
-                reopened = _reconnect_or_none()
-            if reopened is None:
-                return
-            conn = reopened
         ask_once(p.question, k)
 
 
@@ -618,10 +582,9 @@ def main(argv: list[str] | None = None) -> int:
                 "startup reconcile pass failed (%s) — files stay authoritative; retried next ask",
                 type(e).__name__)
 
-    # Demand-led GTD refresh, BEFORE the read-only
-    # connection opens: a one-shot question and the REPL's first question both
-    # see fresh act-layer state. Mid-REPL changes are caught per-question.
-    ensure_gtd_fresh()
+    # The task state's one-line replacement, BEFORE the read-only connection opens (a
+    # writer and a reader cannot coexist); once done, a quiet no-op.
+    ensure_tasks_moved()
 
     try:
         conn = connect()

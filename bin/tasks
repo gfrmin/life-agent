@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-# tasks — the task list's commands from a shell. Sources .env (LIFE_AGENT_KB,
-# JARVIS_USER_ID, TASKS_CLOSED), then runs them in life-agent's env.
-#   tasks import-open <file>    # add the file's open tasks as new ones
-set -euo pipefail
-# Resolve through symlinks (e.g. ~/.local/bin/tasks) so root is always the repo.
-root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-set -a; [ -f "$root/.env" ] && source "$root/.env"; set +a
-exec uv run --project "$root" python -m life_agent.tasks "$@"

@@ -28,10 +28,13 @@ in your `PKM_CONFIG` yaml.)
 - **`eval/`** — the answer-grounded eval sets and logs (`questions.yaml`,
   `scripts/run_eval.py` output, dogfood session notes) and `eval/comparison/` — a frozen
   historical comparison record (snapshot, grades, report).
-- **`tasks/`** — the GTD act layer: `events.jsonl` (the append-only event ledger — **the**
-  source of truth) and `gtd.db` (the SQLite read-model, a rebuildable fold — safe to delete).
-- **`jarvis/jarvis.db`** — the legacy pre-event-sourcing GTD store, kept **read-only** as a
-  natural pre-cutover snapshot (`scripts/migrate_jarvis_to_events.py`).
+- **`tasks/`** — the task list this repo kept until 2026-12-17, when the owner's tasks moved
+  to another list and its code was deleted: `events.jsonl` (the append-only event ledger,
+  his history, kept and read by nothing here), `gtd.db` (its SQLite read-model, a fold of
+  that ledger) and `state.md` (now one line saying the tasks are kept elsewhere, which ask
+  ingests in place of the old task text).
+- **`jarvis/jarvis.db`** — the legacy pre-event-sourcing task store, kept **read-only** as a
+  natural pre-cutover snapshot.
 - **`ocr-cache/`** — on-demand OCR results from `scripts/needle.sh` (cached, re-used).
 - **`owner.md`** — the owner profile (`bin/ask-live "/tell …"`): the identity lens that pins
   who "I" is in answers.

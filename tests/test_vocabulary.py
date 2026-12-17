@@ -3,8 +3,8 @@
 
 The retired vocabulary: the `rNN` report numbers, `GD-` and `M-N` ids, the Julia daemon, the
 membrane, the unification arc, fairfight, the conferrals, KICKOFF, RULINGS.md and the design
-documents that were deleted, the pre-reset ledger (the GTD and trips event ledgers are live,
-and keep the word), and any `docs/...md` path that is not in the tree.
+documents that were deleted, the pre-reset ledger (the trips event ledger is live, and keeps the
+word), and any `docs/...md` path that is not in the tree.
 """
 from __future__ import annotations
 
@@ -36,13 +36,12 @@ _RETIRED = {name: re.compile(rx, re.IGNORECASE if name in {
     "the daemon", "the membrane", "the unification arc", "fairfight", "a conferral"} else 0)
     for name, rx in RETIRED.items()}
 
-# The word `ledger` names the GTD and trips event ledgers (`core/events.py`), so it stays in
-# the files about them (and the upper-case names `TASKS_LEDGER` and `TRIPS_LEDGER`); anywhere
+# The word `ledger` names the trips event ledger (`core/events.py`) and the deleted task
+# list's, so it stays in the files about them (and the upper-case name `TRIPS_LEDGER`); anywhere
 # else it is the retired unified decision ledger (the decision log is `decisions.jsonl`).
 # `ledger.journal` is a synthetic file name in a registry fixture.
 _LEDGER = re.compile(r"(?<![A-Z_])[Ll]edger(?!\.journal)")
-_EVENT_LEDGER_FILES = ("tasks", "trips", "reach", "events", "gtd", "task", "web_server",
-                       "output_gateway", "config", "conftest", "scripts/ask.py")
+_EVENT_LEDGER_FILES = ("tasks", "trips", "events", "config", "conftest", "scripts/ask.py")
 _DOC = re.compile(r"\bdocs/[\w./-]*\.md\b")
 
 

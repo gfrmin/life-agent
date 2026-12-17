@@ -1,7 +1,7 @@
 # Fires the morning digest (daily-digest.service). Persistent=true catches up a
 # missed 07:00 (laptop asleep) on the next boot rather than skipping the day.
 [Unit]
-Description=life-agent daily GTD digest at 07:00
+Description=life-agent daily digest (photo scans) at 07:00
 
 [Timer]
 OnCalendar=*-*-* 07:00
