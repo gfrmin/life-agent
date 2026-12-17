@@ -234,3 +234,24 @@ def test_email_same_identity_dedups() -> None:
     with store.get_db() as conn:
         n = conn.execute("SELECT count(*) FROM tasks WHERE identity = ?", (ident,)).fetchone()[0]
     assert n == 1  # content identity dedups the re-derivation
+
+
+# --- add, named: the same identity adds once; replaces closes the earlier wording ----------
+
+
+def test_an_add_under_an_identity_already_there_adds_nothing() -> None:
+    first = commands.add(USER, "Buy milk", identity="msg-1")
+    again = commands.add(USER, "Buy milk", identity="msg-1")
+    assert first.startswith("Added [1] Buy milk")
+    assert again == "Already added [1] Buy milk"
+    assert len(commands.LEDGER_PATH.read_text().splitlines()) == 1  # one event, not two
+    assert store.get_tasks(USER).count("Buy milk") == 1
+
+
+def test_an_add_that_replaces_an_open_task_closes_it_and_keeps_its_place() -> None:
+    commands.add(USER, "Bye milk", identity="msg-1", list_name="scheduled",
+                  due_date="2026-12-20", is_today=True)
+    reply = commands.add(USER, "Buy milk", identity="msg-2", replaces=["msg-1"])
+    assert reply == "Added [2] Buy milk to #scheduled (due 2026-12-20), in place of [1]"
+    rows = _rows()
+    assert [(r[1], r[4], r[5], r[6]) for r in rows] == [("msg-2", "scheduled", "2026-12-20", 1)]

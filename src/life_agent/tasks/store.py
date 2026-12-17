@@ -8,7 +8,7 @@ verbatim from the former ``jarvis/db.py`` and now reading the projection.
 
 Schema is jarvis's ``tasks`` table plus two columns: ``identity`` (the event key linking a
 row to its assertion) and ``origin`` (``human`` | ``email``). The autoincrement ``id`` stays
-as the human-facing handle the Telegram UI shows ("complete 3").
+as the human-facing handle: the digest shows it ("[3]"), and the board addresses a task by it.
 """
 
 from __future__ import annotations

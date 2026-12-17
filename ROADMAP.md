@@ -3,7 +3,7 @@
 The design authority is [`MODEL.md`](./MODEL.md); the rules are [`CLAUDE.md`](./CLAUDE.md).
 Each milestone closes with an owner sitting; the scoreboard is read at every close.
 
-**MVP** = reusable by a stranger: ask and escalate over Telegram, verbatim point facts only,
+**MVP** = reusable by a stranger: ask and escalate from the CLI, verbatim point facts only,
 and a clone over someone else's mail works end to end.
 
 ## One owner per responsibility

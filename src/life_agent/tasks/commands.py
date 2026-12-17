@@ -43,10 +43,10 @@ def add(
     origin: str = "human",
     valid_time: str | None = None,
 ) -> str:
-    """Add a task. ``identity``, when the transport names one, makes the add happen once.
-    ``replaces`` names what the earlier wordings of the same message were answered under
-    (reach/words.py): whichever of them is still an open task is closed as superseded by
-    the new one, so a corrected message leaves one task and not two. The new task is put
+    """Add a task. ``identity``, when the caller names one, makes the add happen once.
+    ``replaces`` names the identities earlier wordings of the same task were added under:
+    whichever of them is still an open task is closed as superseded by the new one, so a
+    corrected wording leaves one task and not two. The new task is put
     where he had put the old one, so a corrected typo does not undo his sorting: in its
     list, unless the new words name a list; on its date, unless they name a date or a
     list (naming a list alone clears a date, as ``move`` does); on today's focus."""
