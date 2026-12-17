@@ -63,4 +63,5 @@ def test_no_module_opens_a_log_for_anything_but_appending() -> None:
 
 def test_the_one_writer_opens_append_and_nothing_else_does_to_a_calibration_log() -> None:
     tree = _trees()[ROOT / "core" / "jsonl_log.py"][1]
-    assert [_mode(c) for c in _opens(tree)] == ["a"]
+    # one append, and one read of the last byte (a torn last line is closed before appending)
+    assert sorted(_mode(c) for c in _opens(tree)) == ["a", "rb"]

@@ -13,6 +13,10 @@ and the document is stamped with the ledger head it folds
 comparison (the demand-led refresh in ``scripts/ask.py``). The fold itself is
 ``store.apply`` replayed into an in-memory projection — event semantics live in
 one place.
+
+A closed list (``TASKS_CLOSED=1``, ``tasks.closed``) renders ``closed.MOVED`` where its
+lists were, so "what's next?" is answered with the move and not with "no tasks"; the
+history stays. Its stamp ends ``· closed``, so opening or closing the list re-projects.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from life_agent.tasks import closed as closed_list
 from life_agent.tasks import events as ev
 from life_agent.tasks import store
 
@@ -30,6 +35,7 @@ from life_agent.tasks import store
 RENDER_VERSION = 2
 
 _STAMP_RE = re.compile(r"ledger sha256 ([0-9a-f]{64}) · render v(\d+)")
+_CLOSED_RE = re.compile(r"ledger sha256 [0-9a-f]{64} · render v\d+ · closed$", re.MULTILINE)
 
 _PREAMBLE = (
     "The owner's GTD (Getting Things Done) task state — the to-do lists "
@@ -44,8 +50,13 @@ def parse_stamp(text: str) -> tuple[str, int] | None:
     return (m.group(1), int(m.group(2))) if m else None
 
 
-def render(events: list[ev.Event], *, ledger_sha: str) -> str:
-    """Render the fold of ``events`` as markdown. Pure: same events, same bytes."""
+def stamped_closed(text: str) -> bool:
+    """Whether a state document was rendered for a closed list."""
+    return _CLOSED_RE.search(text) is not None
+
+
+def render(events: list[ev.Event], *, ledger_sha: str, closed: bool = False) -> str:
+    """Render the fold of ``events`` as markdown. Pure: same arguments, same bytes."""
     conn = sqlite3.connect(":memory:")
     try:
         conn.row_factory = sqlite3.Row
@@ -57,10 +68,14 @@ def render(events: list[ev.Event], *, ledger_sha: str) -> str:
             "",
             _PREAMBLE,
             "",
-            f"as of event {len(events)} · ledger sha256 {ledger_sha} · render v{RENDER_VERSION}",
+            f"as of event {len(events)} · ledger sha256 {ledger_sha} · render v{RENDER_VERSION}"
+            + (" · closed" if closed else ""),
             "",
             "## Current tasks",
         ]
+        if closed:
+            lines += ["", closed_list.MOVED]
+            return _with_history(lines, events)
 
         today = conn.execute(
             "SELECT * FROM tasks WHERE is_today = 1 AND completed_at IS NULL ORDER BY id"
@@ -92,7 +107,11 @@ def render(events: list[ev.Event], *, ledger_sha: str) -> str:
                 lines.append(entry)
     finally:
         conn.close()
+    return _with_history(lines, events)
 
+
+def _with_history(lines: list[str], events: list[ev.Event]) -> str:
+    """The document so far, then its history, as one text."""
     # History comes from the events themselves: the fold deletes dropped rows,
     # but a disposal is still a fact worth retrieving.
     texts = {
@@ -119,7 +138,7 @@ def write_state(ledger: Path, out: Path) -> str:
     the knowledge base never carries a stale one."""
     data = ledger.read_bytes() if ledger.exists() else b""
     sha = hashlib.sha256(data).hexdigest()
-    text = render(ev.load(ledger), ledger_sha=sha)
+    text = render(ev.load(ledger), ledger_sha=sha, closed=closed_list.closed())
     out.parent.mkdir(parents=True, exist_ok=True)
     if not (out.exists() and out.read_text(encoding="utf-8") == text):
         out.write_text(text, encoding="utf-8")

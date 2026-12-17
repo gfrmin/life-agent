@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from life_agent.core import secret
+from life_agent.tasks import closed as closed_list
 from life_agent.tasks import commands, store
 
 HOST = os.environ.get("LIFE_AGENT_WEB_HOST", "0.0.0.0")
@@ -95,12 +96,16 @@ def _index_html() -> str:
 # --- command results -------------------------------------------------------------------
 
 # ``commands.*`` return a human string. Map its shape to a status: a missing task is 404, a
-# validation failure (bad list / bad date) is 400, anything else is a successful mutation whose
+# validation failure (bad list / bad date) is 400, a closed list (``tasks.closed``) is 409,
+# anything else is a successful mutation whose
 # response carries the freshly re-read board so the page re-renders from one source of truth.
 # This prefix match is coupled to the command replies, but the webapp only ever calls commands by
 # task_id (never by text), so the only reachable error replies are exactly "Task not found." and
 # "Invalid …" — the text-ambiguity / "Specify a task_id" branches cannot occur here.
 def _apply(user_id: int, reply: str) -> tuple[int, Payload]:
+    if reply == closed_list.MOVED:
+        # the list is closed: a conflict, so the page keeps what he typed and says why
+        return 409, {"error": reply}
     if reply.startswith("Task not found"):
         return 404, {"error": reply}
     if reply.startswith("Invalid"):

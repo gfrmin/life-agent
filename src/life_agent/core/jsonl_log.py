@@ -17,18 +17,35 @@ import os
 from pathlib import Path
 
 
+def _ends_open(path: Path) -> bool:
+    """Whether the file's last line lacks its ``\n``: a write cut short (a kill, a full disk)."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(-1, os.SEEK_END)  # an empty or missing file raises: nothing is open
+            return fh.read(1) != b"\n"
+    except OSError:
+        return False
+
+
 def append_line(path: Path, line: str) -> None:
-    """Append one already-serialised line, durably (flush + fsync). Creates the parent."""
+    """Append one already-serialised line, durably (flush + fsync). Creates the parent.
+    After a torn last line the new one starts on a line of its own, so the torn one stays
+    garbage alone and never takes the new entry with it."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    start = "\n" if _ends_open(path) else ""
     with path.open("a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
+        fh.write(start + line + "\n")
         fh.flush()
         os.fsync(fh.fileno())
 
 
 def read_lines(path: Path) -> list[str]:
     """Every non-empty line in file order — the canonical replay order. A missing file
-    means no evidence yet (empty list); blank lines are skipped, never sorted."""
+    means no evidence yet (empty list); blank lines are skipped, never sorted.
+
+    Lines end at ``\n`` alone, the only ending ``append_line`` writes: a line written with
+    ``ensure_ascii=False`` may hold U+2028, U+0085 and the other characters ``splitlines``
+    would also break at, and breaking there would drop the entry as garbage."""
     if not path.exists():
         return []
-    return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [line for line in path.read_text(encoding="utf-8").split("\n") if line]
