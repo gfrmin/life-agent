@@ -85,7 +85,8 @@ def test_the_log_is_opened_in_append_mode_only(log: Path,
     for i in range(2):
         DISC.record(log, DISC.make("rerank", question=Q, model="m", artifact_cache_keys=[str(i)],
                                    n_chunks=1, n_chars=1, outcome="ok"))
-    assert modes == ["a", "a"]                          # writes only ever append
+    assert [m for m in modes if m != "rb"] == ["a", "a"]  # writes only ever append
+    assert set(modes) <= {"a", "rb"}                    # and the rest reads the last byte
     assert len(DISC.read(log)) == 2                     # the second append kept the first
 
 

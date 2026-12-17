@@ -22,8 +22,16 @@ Each entry's identity is made from the file's bytes and its number in the file
 of the same file. An entry whose identity the ledger already holds is skipped, so a file
 imported twice, or again after a run that stopped part way, adds each task once; and the
 read-model is rebuilt from the ledger afterwards, so an entry the ledger took but the
-read-model never did is there too. While the list is closed (``tasks.closed``) it refuses
-before it reads the file.
+read-model never did is there too. The rebuild holds the read-model's write lock from
+before it reads the ledger, so a task the page adds meanwhile waits for it and is not lost.
+Task numbers can change in a rebuild: an open page is to be reloaded.
+
+An entry not imported yet whose words and date are those of an open task under another
+identity (the same list exported again, or the file edited and run again) refuses the
+file, naming each, unless ``--even-if-open`` says to import them all the same. After the
+rebuild every entry's identity must be in the read-model, or the run fails naming those
+that are not. While the list is closed (``tasks.closed``) it refuses before it reads the
+file.
 """
 
 from __future__ import annotations
@@ -104,6 +112,26 @@ def read_open(path: Path) -> list[OpenTask]:
     return [_task(sha, n, entry) for n, entry in enumerate(_entries(raw), 1)]
 
 
+def _entry(t: OpenTask, tasks: list[OpenTask]) -> str:
+    due = f" (due {t.due_date})" if t.due_date else ""
+    return f"entry {tasks.index(t) + 1} {t.text!r}{due}"
+
+
+def open_already(tasks: list[OpenTask]) -> list[str]:
+    """Each entry not imported yet whose words and date are an open task's under another
+    identity, named with that task's number: the file would add it a second time."""
+    known = ev.known_identities(ev.load(commands.LEDGER_PATH))
+    with store.get_db() as conn:
+        return [
+            f"{_entry(t, tasks)} is open already as [{row['id']}]"
+            for t in tasks if t.identity not in known
+            for row in conn.execute(
+                "SELECT id FROM tasks WHERE completed_at IS NULL AND text = ? "
+                "AND due_date IS ? AND identity != ? ORDER BY id",
+                (t.text, t.due_date, t.identity))
+        ]
+
+
 def import_open(tasks: list[OpenTask], user_id: int) -> list[str]:
     """Add each task the ledger does not hold yet, then rebuild the read-model from the
     ledger; the list's answer for each task, in order ("Already imported" when skipped)."""
@@ -115,5 +143,13 @@ def import_open(tasks: list[OpenTask], user_id: int) -> list[str]:
         for t in tasks
     ]
     with store.get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")  # the lock first: a write after the read must wait
         store.rebuild(conn, ev.load(commands.LEDGER_PATH))
     return replies
+
+
+def missing(tasks: list[OpenTask]) -> list[str]:
+    """Each entry whose identity the read-model lacks: imported in name only."""
+    with store.get_db() as conn:
+        there = {str(r[0]) for r in conn.execute("SELECT identity FROM tasks")}
+    return [_entry(t, tasks) for t in tasks if t.identity not in there]

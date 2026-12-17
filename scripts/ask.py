@@ -424,8 +424,14 @@ def gtd_stale() -> bool:
         text = C.TASKS_STATE.read_text(encoding="utf-8")
     except (OSError, ValueError):  # unreadable/corrupt (incl. UnicodeDecodeError) = stale
         return True
+    try:
+        is_closed = closed_list.closed()
+    except closed_list.TasksClosedValueError as e:
+        # ask never raises over the task list: it says what is wrong and answers as-is
+        print(REFRESH_NOTES["failed"].format(error=e))
+        return False
     return (knowledge.parse_stamp(text) != (sha, knowledge.RENDER_VERSION)
-            or knowledge.stamped_closed(text) != closed_list.closed())
+            or knowledge.stamped_closed(text) != is_closed)
 
 
 def _ensure_declared(root: Path, state: Path) -> None:

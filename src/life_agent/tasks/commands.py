@@ -167,15 +167,19 @@ def delete(user_id: int, task_id: int) -> str:
 
 @_refused_when_closed
 def move(user_id: int, task_id: int, new_list: str, due_date: str | None = None) -> str:
+    """Move a task to a list, on a date (None clears it). A date the task has already is
+    kept as it is, even one in a form a new date may not take (the page sends the task's
+    date back with every move), so an old task can still change list."""
     if new_list not in VALID_LISTS:
         return f"Invalid list '{new_list}'. Use one of: {', '.join(VALID_LISTS)}"
-    parsed = store.parse_due_date(due_date)
-    if due_date and not parsed:
-        return f"Invalid date '{due_date}'. Use YYYY-MM-DD format."
     with store.get_db() as conn:
         row = store.resolve_by_id(conn, user_id, task_id, active_only=True)
         if not row:
             return "Task not found."
+        kept = due_date is not None and due_date == row["due_date"]
+        parsed = due_date if kept else store.parse_due_date(due_date)
+        if due_date and not parsed:
+            return f"Invalid date '{due_date}'. Use YYYY-MM-DD format."
         _emit(conn, ev.amended(row["identity"], {"list": new_list, "due_date": parsed}))
         text = row["text"]
     due_info = f" (due {parsed})" if parsed else ""

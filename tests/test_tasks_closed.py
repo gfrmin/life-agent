@@ -502,3 +502,139 @@ def test_import_open_of_a_missing_file_adds_nothing(
     assert tasks_cli.main(["import-open", str(tmp_path / "absent.json")]) == 2
     assert "nothing added" in capsys.readouterr().err
     assert _ledger() == ""
+
+
+# --- the re-review: torn lines, doubles, the lock, the page's numbers, ask, old dates ------
+
+
+def test_an_append_after_a_torn_last_line_starts_a_line_of_its_own(tmp_path: Path) -> None:
+    from life_agent.core import jsonl_log
+
+    log = tmp_path / "log.jsonl"
+    log.write_text('{"whole": 1}\n{"torn": ')
+    jsonl_log.append_line(log, '{"next": 2}')
+    assert jsonl_log.read_lines(log) == ['{"whole": 1}', '{"torn": ', '{"next": 2}']
+
+
+def test_import_open_after_a_torn_last_line_in_the_ledger_loses_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    commands.add(USER, "Standing task")
+    with commands.LEDGER_PATH.open("a") as fh:
+        fh.write('{"type": "asserted", "identity": "cut sh')  # a write killed part way
+    path = _file(tmp_path, json.dumps([{"text": "one"}, {"text": "two"}]))
+    assert tasks_cli.main(["import-open", str(path)]) == 0
+    assert [row[0] for row in _open_rows()] == ["Standing task", "one", "two"]
+    assert [e.payload["text"] for e in ev.load(commands.LEDGER_PATH)] == [
+        "Standing task", "one", "two"]
+
+
+def test_import_open_fails_naming_an_entry_the_rebuild_did_not_bring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The check after the rebuild, alone: with the torn-line guard taken away, "one" joins
+    the torn line and is lost, and the run must say so and fail."""
+    from life_agent.core import jsonl_log
+
+    monkeypatch.setattr(jsonl_log, "_ends_open", lambda _path: False)
+    commands.LEDGER_PATH.write_text('{"type": "asserted", "identity": "cut sh')
+    path = _file(tmp_path, json.dumps([{"text": "one"}, {"text": "two"}]))
+    assert tasks_cli.main(["import-open", str(path)]) == 3
+    captured = capsys.readouterr()
+    assert "entry 1 'one'" in captured.err and "entry 2" not in captured.err
+    assert "Imported" not in captured.out
+
+
+def test_import_open_of_an_edited_file_refuses_what_is_open_already(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = _file(tmp_path, json.dumps([{"text": "one"},
+                                        {"text": "two", "due_date": "2027-01-02"}]))
+    assert tasks_cli.main(["import-open", str(first)]) == 0
+    capsys.readouterr()
+    again = tmp_path / "again.json"
+    again.write_text(json.dumps([{"text": "one"}, {"text": "two", "due_date": "2027-01-02"},
+                                 {"text": "two!"}]))
+    assert tasks_cli.main(["import-open", str(again)]) == 2
+    err = capsys.readouterr().err
+    assert "entry 1 'one' is open already as [1]" in err
+    assert "entry 2 'two' (due 2027-01-02) is open already as [2]" in err
+    assert "nothing added" in err and "--even-if-open" in err
+    assert len(_open_rows()) == 2
+
+    assert tasks_cli.main(["import-open", "--even-if-open", str(again)]) == 0
+    assert len(_open_rows()) == 5
+
+
+def test_import_open_refuses_nothing_for_a_done_task_or_another_date(tmp_path: Path) -> None:
+    commands.add(USER, "one")
+    commands.complete(USER, 1)
+    commands.add(USER, "two", due_date="2027-01-01")
+    path = _file(tmp_path, json.dumps([{"text": "one"}, {"text": "two", "due_date": "2027-01-02"}]))
+    assert tasks_cli.main(["import-open", str(path)]) == 0
+
+
+def test_a_task_the_page_adds_during_the_rebuild_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page adds a task just after the rebuild has read the ledger. It must wait for the
+    rebuild's lock, and then be on the list, not wiped by a rebuild from an older read."""
+    import threading
+
+    real_load, loads, page = import_open.ev.load, [], []
+
+    def load_then_the_page_adds(ledger: Path) -> list[ev.Event]:
+        events = real_load(ledger)
+        loads.append(1)
+        if len(loads) == 2:  # the rebuild's read
+            page.append(threading.Thread(target=commands.add, args=(USER, "From the page")))
+            page[0].start()
+            page[0].join(timeout=0.5)
+        return events
+
+    monkeypatch.setattr(import_open.ev, "load", load_then_the_page_adds)
+    path = _file(tmp_path, json.dumps([{"text": "one"}]))
+    assert tasks_cli.main(["import-open", "--even-if-open", str(path)]) == 0
+    page[0].join(timeout=10)
+    assert not page[0].is_alive()
+    assert sorted(row[0] for row in _open_rows()) == ["From the page", "one"]
+
+
+def test_import_open_says_to_reload_the_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert tasks_cli.main(["import-open", str(_file(tmp_path, json.dumps([{"text": "x"}])))]) == 0
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert last.endswith("Task numbers may have changed: reload the task page.")
+
+
+def test_a_mistyped_switch_makes_ask_say_so_and_answer_as_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ledger, state = tmp_path / "events.jsonl", tmp_path / "state.md"
+    monkeypatch.setattr(ask.C, "TASKS_LEDGER", ledger)
+    monkeypatch.setattr(ask.C, "TASKS_STATE", state)
+    _seed(ledger)
+    knowledge.write_state(ledger, state)
+    before = state.read_text()
+    monkeypatch.setenv("TASKS_CLOSED", "yes")
+    ask.ensure_gtd_fresh()  # never raises
+    assert "TASKS_CLOSED='yes'" in capsys.readouterr().out
+    assert state.read_text() == before
+
+
+def test_a_task_with_a_date_stored_in_an_old_form_can_still_change_list() -> None:
+    old = ev.asserted("old-1", {"user_id": USER, "text": "Old task", "list": "scheduled",
+                                "due_date": "20261217"})
+    ev.append(commands.LEDGER_PATH, [old])
+    with store.get_db() as conn:
+        store.apply(conn, old)
+    status, payload = dispatch(USER, "POST", "/api/tasks/1/move",
+                               json.dumps({"list": "next", "due_date": "20261217"}).encode())
+    assert status == 200, payload
+    with store.get_db() as conn:
+        assert tuple(conn.execute("SELECT list, due_date FROM tasks").fetchone()) == (
+            "next", "20261217")
+    assert commands.move(USER, 1, "next", "20261218").startswith("Invalid date")
+    assert commands.move(USER, 1, "next", "2026-12-18") == (
+        "Moved [1] Old task to #next (due 2026-12-18)")
