@@ -24,6 +24,9 @@ from life_agent.reach import inbox
 SCANS_STATUS_MAX_AGE = timedelta(hours=48)
 
 SCANS = "PHOTO SCANS: {n} waiting for review at {url}"
+# The tell's title says what it is: the owner's task list is kept elsewhere, so a title that
+# read as his list would mislead him.
+TITLE = "Photo scans to review: {n}"
 
 
 def scans_waiting() -> tuple[int, str] | None:
@@ -46,21 +49,25 @@ def scans_waiting() -> tuple[int, str] | None:
     return waiting, url
 
 
-def build_digest() -> str | None:
-    """The morning line, or None when there is nothing to say."""
+def build_digest() -> tuple[str, str] | None:
+    """The morning tell as (title, line), or None when there is nothing to say."""
     scans = scans_waiting()
-    return SCANS.format(n=scans[0], url=scans[1]) if scans else None
+    if scans is None:
+        return None
+    n, url = scans
+    return TITLE.format(n=n), SCANS.format(n=n, url=url)
 
 
 def main() -> None:
     digest = build_digest()
-    if not digest:
+    if digest is None:
         return
+    title, line = digest
     # The inbox is where the morning line goes, and the only place: a line that did not
     # reach it (an inbox the box does not name included) is a failed run (issue #221), so
     # its dead-man goes red and systemd tries again. The tell's id is made from the line,
     # so a second try with the same line shows nothing twice.
-    told, said = inbox.hand_over(digest)
+    told, said = inbox.hand_over(line, title)
     print(f"inbox: {said}", file=sys.stdout if told else sys.stderr)
     if not told:
         sys.exit(1)

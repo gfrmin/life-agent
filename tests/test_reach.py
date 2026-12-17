@@ -29,7 +29,7 @@ def _write_scans_status(waiting: int, *, age_hours: float = 0, **extra: object) 
 def _told(monkeypatch: pytest.MonkeyPatch, result: tuple[bool, str] = (True, "put")) -> list[str]:
     told: list[str] = []
     monkeypatch.setattr(reach_digest.inbox, "hand_over",
-                        lambda text: told.append(text) or result)
+                        lambda text, title: told.append(f"{title} | {text}") or result)
     return told
 
 
@@ -38,7 +38,8 @@ def _told(monkeypatch: pytest.MonkeyPatch, result: tuple[bool, str] = (True, "pu
 
 def test_the_digest_is_the_scans_line_alone() -> None:
     _write_scans_status(3)
-    assert reach_digest.build_digest() == f"PHOTO SCANS: 3 waiting for review at {URL}"
+    assert reach_digest.build_digest() == (
+        "Photo scans to review: 3", f"PHOTO SCANS: 3 waiting for review at {URL}")
 
 
 def test_the_digest_is_silent_when_scans_are_none_stale_absent_or_unreadable() -> None:
@@ -72,7 +73,7 @@ def test_a_day_with_scans_tells_the_inbox_the_line(monkeypatch: pytest.MonkeyPat
     _write_scans_status(2)
     told = _told(monkeypatch)
     reach_digest.main()
-    assert told == [f"PHOTO SCANS: 2 waiting for review at {URL}"]
+    assert told == [f"Photo scans to review: 2 | PHOTO SCANS: 2 waiting for review at {URL}"]
 
 
 def test_a_line_the_inbox_did_not_take_fails_the_run(
@@ -84,6 +85,13 @@ def test_a_line_the_inbox_did_not_take_fails_the_run(
         reach_digest.main()
     assert stopped.value.code == 1
     assert "URLError" in capsys.readouterr().err
+
+
+def test_the_title_says_what_it_is_and_never_that_it_is_his_list() -> None:
+    _write_scans_status(4)
+    digest = reach_digest.build_digest()
+    assert digest is not None and digest[0] == "Photo scans to review: 4"
+    assert "list" not in digest[0].lower()
 
 
 # --- nothing of the task list or Telegram is left -------------------------------------

@@ -1,15 +1,16 @@
-"""The inbox — where the morning list goes. Outbound only.
+"""The inbox — where the morning digest goes. Outbound only.
 
 The owner's agents reach him through one inbox, an HTTP service that speaks
 gfrmin/inbox-protocol; nothing of theirs comes to him as mail. Its client is a dependency
 pinned to a tag (``pyproject.toml``), and ``tests/test_reach_inbox.py`` holds the installed
 file to its sha256.
 
-The morning list is one tell a day: its title through the client's ``plain``, and the list
-as its body, each character the protocol refuses made a space (the client's ``fits``). It
-is never urgent: it waits on the inbox page, and only a short list of things rings his
-phone. A body longer than the protocol takes is cut at a line end, and the lines left out
-are counted ("… and N more lines"): nothing goes without a word.
+The morning digest is one tell a day: a title that says what it is (the caller's, e.g.
+"Photo scans to review: 3") through the client's ``plain``, and the digest as its body,
+each character the protocol refuses made a space (the client's ``fits``). It is never
+urgent: it waits on the inbox page, and only a short list of things rings his phone. A
+body longer than the protocol takes is cut at a line end, and the lines left out are
+counted ("… and N more lines"): nothing goes without a word.
 
 The id is made from the content (the protocol's first rule), so a run tried again with the
 same list changes nothing he sees. A closed id stays closed: when the list's id was
@@ -31,7 +32,6 @@ happened, and the caller decides what a failure means.
 from __future__ import annotations
 
 import os
-from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -81,19 +81,20 @@ def fitted(text: str, limit: int) -> str:
     return "\n".join([*kept, MORE.format(n=len(lines) - len(kept))])
 
 
-def the_list(digest: str, day: date) -> dict[str, Any]:
-    """The day's list as a tell: a title, the list as the body, no options, not urgent."""
+def the_list(digest: str, title: str) -> dict[str, Any]:
+    """The day's digest as a tell: its title, the digest as the body, no options, not
+    urgent."""
     return {
-        "title": plain(f"Your list for {day.isoformat()}", LIMITS["title"]),
+        "title": plain(title, LIMITS["title"]),
         "body": fitted(digest, LIMITS["body"]),
         "urgent": False,
     }
 
 
-def tell(digest: str, day: date, inbox: Box) -> str:
+def tell(digest: str, title: str, inbox: Box) -> str:
     """Put today's list, then withdraw the earlier ones still open. What happened, in one
     line. Raises what the put raises; never what a withdrawal does."""
-    item = the_list(digest, day)
+    item = the_list(digest, title)
     first = ident(PREFIX, item)
     name, state = first, inbox.put(first, item)
     for again in range(2, AGAIN_AT_MOST + 2):
@@ -115,13 +116,13 @@ def tell(digest: str, day: date, inbox: Box) -> str:
     return f"{said}; withdrew {', '.join(gone)}" if gone else said
 
 
-def hand_over(digest: str, day: date | None = None, inbox: Box | None = None) -> tuple[bool, str]:
+def hand_over(digest: str, title: str, inbox: Box | None = None) -> tuple[bool, str]:
     """Tell the inbox today's list, if this box names one: whether it went, and what
     happened, in one line. Never raises: the caller decides what a failure means."""
     try:
         box = inbox or configured()
         if box is None:
             return False, NOT_CONFIGURED
-        return True, tell(digest, day or date.today(), box)
+        return True, tell(digest, title, box)
     except (Exception, SystemExit) as error:  # never into the caller
         return False, f"not told: {type(error).__name__}: {str(error)[:200]}"
