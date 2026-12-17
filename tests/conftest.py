@@ -33,6 +33,13 @@ def _hermetic_reach(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_task_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The task list is open unless a test closes it: a box that sets TASKS_CLOSED must
+    not turn every task test into a test of the refusal."""
+    monkeypatch.delenv("TASKS_CLOSED", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_scans_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The digest reads the photo-scans review status from SCANS_REVIEW_STATUS, which the
     deploying box points at a LIVE file; inherited, a test would see the owner's backlog.

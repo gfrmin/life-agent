@@ -6,6 +6,9 @@ while the deploying box switches Telegram on (reach/telegram.py, ``TELEGRAM_REAC
 Reads the read-model (``tasks.store``) and speaks in the digest voice; runs from a
 ``systemd --user`` timer (``packaging/daily-digest.timer`` → ``bin/daily-digest``).
 Reach, not truth — outbound only, parses nothing (interaction contract §push).
+
+While the task list is closed (``TASKS_CLOSED=1``, ``tasks.closed``) the digest never opens
+the task database: it is the photo-scans line alone, and on a day with no scans nothing.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 
 from life_agent.reach import inbox, telegram
+from life_agent.tasks import closed as closed_list
 from life_agent.tasks.store import get_db, owner_user_id
 
 # How many #next tasks the digest shows before naming the remainder.
@@ -61,6 +65,12 @@ def scans_waiting() -> tuple[int, str] | None:
     if waiting <= 0 or datetime.now(UTC) - updated > SCANS_STATUS_MAX_AGE:
         return None
     return waiting, url
+
+
+def scans_line() -> str | None:
+    """The photo-scans line alone, or None when no scans wait: the closed list's digest."""
+    scans = scans_waiting()
+    return SECTIONS["scans"].format(n=scans[0], url=scans[1]) if scans else None
 
 
 def build_digest(user_id: int) -> str | None:
@@ -123,13 +133,18 @@ def build_digest(user_id: int) -> str | None:
 
 def main() -> None:
     # the owner convention (JARVIS_USER_ID env/keyring, else the store's sole user) —
-    # the same resolution every other surface uses, not a distinct-user scan
-    user_id = owner_user_id()
-    digest = build_digest(user_id)
+    # the same resolution every other surface uses, not a distinct-user scan. A closed
+    # list's digest reads no task, and names the owner only for Telegram, never by the store.
+    if closed_list.closed():
+        digest = scans_line()
+        user_id = owner_user_id(infer=False) if digest and telegram.enabled() else None
+    else:
+        user_id = owner_user_id()
+        digest = build_digest(user_id)
     if not digest:
         return
     failed = False
-    if telegram.enabled():
+    if telegram.enabled() and user_id is not None:
         try:
             telegram.send_message(user_id, digest)
         except Exception as e:

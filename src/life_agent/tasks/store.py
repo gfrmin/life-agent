@@ -36,8 +36,8 @@ def get_db() -> sqlite3.Connection:
     return conn
 
 
-def owner_user_id(db_path: Path | None = None) -> int:
-    """The GTD user id: JARVIS_USER_ID (env/keyring), else the store's sole user.
+def owner_user_id(db_path: Path | None = None, *, infer: bool = True) -> int:
+    """The GTD user id: JARVIS_USER_ID (env/keyring), else (``infer``) the store's sole user.
 
     THE owner-resolution convention (mail_to_tasks, the digest, the webapps
     all resolve through here — one convention, not per-surface scans). Loud when it
@@ -54,7 +54,7 @@ def owner_user_id(db_path: Path | None = None) -> int:
     except SystemExit:
         pass
     path = db_path if db_path is not None else DB_PATH
-    if path.exists():
+    if infer and path.exists():
         rows = sqlite3.connect(path).execute(
             "SELECT DISTINCT user_id FROM tasks"
         ).fetchall()

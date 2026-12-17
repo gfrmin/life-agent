@@ -1,0 +1,391 @@
+"""A closed task list (``TASKS_CLOSED=1``, ``life_agent.tasks.closed``), and ``import-open``.
+
+One test (or one parametrised family) per line of the contract:
+
+- every command that writes a task refuses, says the list has moved, and appends nothing;
+- ``mail-to-tasks`` refuses before it does anything;
+- the digest never opens the task database: with scans it is the scans line alone, with
+  none nothing;
+- ``ask`` says the list has moved (its knowledge of the list says so, and re-projects
+  when the list closes);
+- unset, all is as before;
+- ``import-open <file>`` adds open tasks, with their dates, as new ones.
+
+Hermetic: a temp ledger and read-model, a stub inbox, no network.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import ask
+import mail_to_tasks
+
+from life_agent.reach import digest as reach_digest
+from life_agent.tasks import __main__ as tasks_cli
+from life_agent.tasks import closed as closed_list
+from life_agent.tasks import commands, import_open, knowledge, store
+from life_agent.tasks import events as ev
+
+USER = 12345
+MOVED = closed_list.MOVED
+
+
+@pytest.fixture(autouse=True)
+def temp_gtd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "tasks.db")
+    monkeypatch.setattr(commands, "LEDGER_PATH", tmp_path / "events.jsonl")
+    store.init_db()
+    monkeypatch.setenv("JARVIS_USER_ID", str(USER))
+
+
+def _close(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TASKS_CLOSED", "1")
+
+
+def _ledger() -> str:
+    return commands.LEDGER_PATH.read_text() if commands.LEDGER_PATH.exists() else ""
+
+
+def _rows() -> list[tuple[Any, ...]]:
+    with store.get_db() as conn:
+        return [tuple(r) for r in conn.execute("SELECT * FROM tasks ORDER BY id")]
+
+
+# --- the switch ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("value", "closed"), [
+    (None, False), ("", False), ("0", False), ("yes", False), ("true", False),
+    ("1", True), (" 1 ", True),
+])
+def test_the_list_is_closed_only_by_tasks_closed_1(
+    value: str | None, closed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("TASKS_CLOSED", value)
+    assert closed_list.closed() is closed
+
+
+# --- every command that writes a task refuses, says so, and appends nothing ----------------
+
+WRITES: dict[str, Callable[[], str]] = {
+    "add": lambda: commands.add(USER, "A new task"),
+    "add, named": lambda: commands.add(USER, "A new task", identity="named-1"),
+    "complete by id": lambda: commands.complete(USER, 1),
+    "complete by text": lambda: commands.complete(USER, text_match="Standing"),
+    "delete": lambda: commands.delete(USER, 1),
+    "move": lambda: commands.move(USER, 1, "next"),
+    "later": lambda: commands.later(USER, 1),
+    "mark today": lambda: commands.mark_today(USER, 1),
+    "unmark today": lambda: commands.mark_today(USER, 1, is_today=False),
+    "clear today": lambda: commands.clear_today(USER),
+}
+
+
+def test_every_write_command_is_in_the_table() -> None:
+    """A write command added to tasks.commands without a row here is untested when closed."""
+    public = {n for n in vars(commands) if not n.startswith("_")
+              and callable(getattr(commands, n))
+              and getattr(getattr(commands, n), "__module__", "") == commands.__name__}
+    assert public == {"add", "complete", "delete", "move", "later", "mark_today", "clear_today"}
+
+
+@pytest.mark.parametrize("name", list(WRITES))
+def test_a_write_to_a_closed_list_is_refused_and_appends_nothing(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands.add(USER, "Standing task", is_today=True)
+    ledger, rows = _ledger(), _rows()
+    _close(monkeypatch)
+    assert WRITES[name]() == MOVED
+    assert _ledger() == ledger
+    assert _rows() == rows
+
+
+@pytest.mark.parametrize("name", list(WRITES))
+def test_unset_every_write_command_writes_as_before(name: str) -> None:
+    commands.add(USER, "Standing task", is_today=True)
+    ledger = _ledger()
+    reply = WRITES[name]()
+    assert reply != MOVED
+    assert _ledger() != ledger  # each of them, on this standing task, appends
+
+
+# --- mail-to-tasks refuses before it does anything ----------------------------------------
+
+
+@pytest.mark.parametrize("argv", [[], ["--dry-run"], ["--no-extract", "--no-notify"]])
+def test_mail_to_tasks_on_a_closed_list_refuses_before_anything(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def touched(*_: object, **__: object) -> None:
+        raise AssertionError("mail-to-tasks did something on a closed list")
+
+    for name in ("_run_extract", "pkm_root", "project_action_items", "_resolve_user_id"):
+        monkeypatch.setattr(mail_to_tasks, name, touched)
+    monkeypatch.setattr(sys, "argv", ["mail_to_tasks.py", *argv])
+    _close(monkeypatch)
+    assert mail_to_tasks.main() == 1
+    assert MOVED in capsys.readouterr().err
+    assert _ledger() == ""
+
+
+def test_unset_mail_to_tasks_runs_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
+
+    class Report:
+        total_emails = total_items = nonactionable_filtered = filed = 0
+        fresh: tuple[object, ...] = ()
+        notified = False
+
+    monkeypatch.setattr(mail_to_tasks, "pkm_root", lambda: ran.append("read") or Path("."))
+    monkeypatch.setattr(mail_to_tasks, "project_action_items",
+                        lambda *_a, **_k: ran.append("project") or Report())
+    monkeypatch.setattr(sys, "argv", ["mail_to_tasks.py", "--no-extract"])
+    assert mail_to_tasks.main() == 0
+    assert ran == ["read", "project"]
+
+
+# --- the digest: never the task database; the scans line alone, or nothing ----------------
+
+
+def _write_scans_status(waiting: int) -> None:
+    import os
+
+    Path(os.environ["SCANS_REVIEW_STATUS"]).write_text(json.dumps({
+        "waiting": waiting, "url": "https://scans.example.test/review",
+        "updated": datetime.now(UTC).isoformat(),
+    }))
+
+
+@pytest.fixture()
+def no_task_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opening the task database, by any route the digest has, fails the test."""
+    def opened(*_: object, **__: object) -> None:
+        raise AssertionError("the digest opened the task database on a closed list")
+
+    monkeypatch.setattr(reach_digest, "get_db", opened)
+    monkeypatch.setattr(store, "get_db", opened)
+    monkeypatch.setattr(sqlite3, "connect", opened)
+
+
+def _told(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    told: list[str] = []
+    monkeypatch.setattr(reach_digest.inbox, "hand_over",
+                        lambda text: told.append(text) or (True, "put"))
+    return told
+
+
+@pytest.mark.usefixtures("no_task_database")
+def test_a_closed_lists_digest_with_scans_is_the_scans_line_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_scans_status(3)
+    told = _told(monkeypatch)
+    _close(monkeypatch)
+    reach_digest.main()
+    assert told == ["PHOTO SCANS: 3 waiting for review at https://scans.example.test/review"]
+
+
+@pytest.mark.usefixtures("no_task_database")
+def test_a_closed_lists_digest_without_scans_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    told = _told(monkeypatch)
+    sent: list[str] = []
+    monkeypatch.setenv("TELEGRAM_REACH", "on")
+    monkeypatch.setattr(reach_digest.telegram, "send_message", lambda _u, t: sent.append(t))
+    _close(monkeypatch)
+    reach_digest.main()
+    assert told == [] and sent == []
+
+
+@pytest.mark.usefixtures("no_task_database")
+def test_a_closed_lists_digest_on_telegram_names_the_owner_without_the_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_scans_status(1)
+    _told(monkeypatch)
+    sent: list[tuple[int, str]] = []
+    monkeypatch.setenv("TELEGRAM_REACH", "on")
+    monkeypatch.setattr(reach_digest.telegram, "send_message",
+                        lambda u, t: sent.append((u, t)))
+    _close(monkeypatch)
+    reach_digest.main()
+    assert [u for u, _ in sent] == [USER]
+    assert sent[0][1].startswith("PHOTO SCANS: 1 waiting")
+
+
+def test_unset_the_digest_names_tasks_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands.add(USER, "A task for today", is_today=True)
+    _write_scans_status(2)
+    told = _told(monkeypatch)
+    reach_digest.main()
+    assert len(told) == 1
+    assert "A task for today" in told[0] and "PHOTO SCANS: 2" in told[0]
+
+
+# --- ask says the list has moved ------------------------------------------------------------
+
+
+def _seed(ledger: Path) -> None:
+    ev.append(ledger, [
+        ev.asserted("id-1", {"user_id": USER, "text": "buy milk"}, tx_time="2026-06-01T10:00:00"),
+        ev.asserted("id-2", {"user_id": USER, "text": "post the form"},
+                    tx_time="2026-06-01T10:01:00"),
+        ev.disposed("id-2", reason="done", tx_time="2026-06-02T09:00:00"),
+    ])
+
+
+def test_a_closed_lists_knowledge_says_it_has_moved_and_keeps_its_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger, state = tmp_path / "events.jsonl", tmp_path / "state.md"
+    _seed(ledger)
+    _close(monkeypatch)
+    knowledge.write_state(ledger, state)
+    text = state.read_text()
+    current = text.split("## Current tasks")[1].split("## History")[0]
+    assert current.strip() == MOVED
+    assert "(no tasks)" not in text and "buy milk" not in current
+    assert "completed: post the form" in text  # the history stays
+    assert knowledge.stamped_closed(text)
+
+
+def test_ask_re_projects_when_the_list_closes_and_when_it_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger, state = tmp_path / "events.jsonl", tmp_path / "state.md"
+    monkeypatch.setattr(ask.C, "TASKS_LEDGER", ledger)
+    monkeypatch.setattr(ask.C, "TASKS_STATE", state)
+    _seed(ledger)
+    knowledge.write_state(ledger, state)
+    assert ask.gtd_stale() is False
+    _close(monkeypatch)
+    assert ask.gtd_stale() is True  # the open list's document no longer holds
+    knowledge.write_state(ledger, state)
+    assert ask.gtd_stale() is False and MOVED in state.read_text()
+    monkeypatch.delenv("TASKS_CLOSED")
+    assert ask.gtd_stale() is True
+
+
+def test_unset_the_lists_knowledge_is_byte_for_byte_as_before(tmp_path: Path) -> None:
+    ledger, state = tmp_path / "events.jsonl", tmp_path / "state.md"
+    _seed(ledger)
+    knowledge.write_state(ledger, state)
+    text = state.read_text()
+    assert not knowledge.stamped_closed(text) and MOVED not in text
+    assert text.splitlines()[4].endswith(f"render v{knowledge.RENDER_VERSION}")
+    assert "- task 1: buy milk" in text
+
+
+# --- import-open <file>: open tasks, with their dates, as new ones -------------------------
+
+
+def _file(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "open.json"
+    path.write_text(body)
+    return path
+
+
+ENTRIES = [
+    {"text": "Renew the lease", "due_date": "2027-01-31"},
+    {"text": "Call the plumber", "list": "next", "is_today": True},
+    {"text": "Read the manual"},
+    {"text": "Pay the bill", "due_date": "2027-02-01", "list": "inbox"},
+]
+
+
+def _open_rows() -> list[tuple[Any, ...]]:
+    with store.get_db() as conn:
+        return [tuple(r) for r in conn.execute(
+            "SELECT text, list, due_date, is_today, origin FROM tasks "
+            "WHERE completed_at IS NULL ORDER BY id")]
+
+
+@pytest.mark.parametrize("shape", ["array", "lines"])
+def test_import_open_adds_each_task_with_its_date_as_a_new_one(
+    shape: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = (json.dumps(ENTRIES) if shape == "array"
+            else "\n".join(json.dumps(e) for e in ENTRIES) + "\n\n")
+    assert tasks_cli.main(["import-open", str(_file(tmp_path, body))]) == 0
+    assert _open_rows() == [
+        ("Renew the lease", "scheduled", "2027-01-31", 0, "import"),
+        ("Call the plumber", "next", None, 1, "import"),
+        ("Read the manual", "inbox", None, 0, "import"),
+        ("Pay the bill", "inbox", "2027-02-01", 0, "import"),
+    ]
+    assert "Imported 4 open task(s)." in capsys.readouterr().out
+
+
+def test_import_open_adds_new_tasks_even_beside_a_closed_one_of_the_same_words(
+    tmp_path: Path,
+) -> None:
+    """The way back: the old list never reopens a closed task, so each comes back new."""
+    commands.add(USER, "Renew the lease", due_date="2027-01-31")
+    commands.complete(USER, 1)
+    assert tasks_cli.main(["import-open", str(_file(tmp_path, json.dumps(ENTRIES[:1])))]) == 0
+    assert _open_rows() == [("Renew the lease", "scheduled", "2027-01-31", 0, "import")]
+    with store.get_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(("entry", "said"), [
+    ("[1]", "entry 1: not an object"),
+    ('{"text": "x", "title": "x"}', "unknown key(s) title"),
+    ('{"text": "  "}', "entry 2: no text"),
+    ('{"due_date": "2027-01-31"}', "entry 2: no text"),
+    ('{"text": "x", "due_date": "2027-01-31T00:00:00Z"}', "is not YYYY-MM-DD"),
+    ('{"text": "x", "due_date": "31/01/2027"}', "is not YYYY-MM-DD"),
+    ('{"text": "x", "list": "later"}', "list 'later' is not one of"),
+    ('{"text": "x", "is_today": 1}', "is_today 1 is not true or false"),
+    ('{"text": "x"', "not JSON"),
+])
+def test_import_open_refuses_the_whole_file_on_one_bad_entry(
+    entry: str, said: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    good = json.dumps({"text": "A good task"})
+    body = f"{good}\n{entry}\n" if entry.startswith("{") else entry
+    assert tasks_cli.main(["import-open", str(_file(tmp_path, body))]) == 2
+    err = capsys.readouterr().err
+    assert said in err and "nothing added" in err
+    assert _ledger() == "" and _open_rows() == []
+
+
+def test_import_open_names_the_entry_that_is_wrong(tmp_path: Path) -> None:
+    body = json.dumps([{"text": "fine"}, {"text": "fine too"}, {"text": "x", "list": "nope"}])
+    with pytest.raises(import_open.ImportRefusedError, match="entry 3:"):
+        import_open.read_open(_file(tmp_path, body))
+
+
+def test_import_open_on_a_closed_list_refuses_before_it_reads_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def read(_path: Path) -> list[import_open.OpenTask]:
+        raise AssertionError("import-open read the file on a closed list")
+
+    monkeypatch.setattr(import_open, "read_open", read)
+    _close(monkeypatch)
+    assert tasks_cli.main(["import-open", str(tmp_path / "open.json")]) == 1
+    assert MOVED in capsys.readouterr().err
+    assert _ledger() == ""
+
+
+def test_import_open_of_a_missing_file_adds_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert tasks_cli.main(["import-open", str(tmp_path / "absent.json")]) == 2
+    assert "nothing added" in capsys.readouterr().err
+    assert _ledger() == ""

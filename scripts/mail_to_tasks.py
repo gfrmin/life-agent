@@ -14,6 +14,9 @@ This is meant to run unattended from a ``systemd --user`` timer after mail
 ingest; running it by hand is for debugging. Use ``--dry-run`` to preview the
 grounded candidates without extracting or writing anything.
 
+While the task list is closed (``TASKS_CLOSED=1``, ``life_agent.tasks.closed``) it refuses
+before it does anything, ``--dry-run`` included: no extraction, no read, no write.
+
     uv run --project . python scripts/mail_to_tasks.py             # extract + file + notify
     uv run --project . python scripts/mail_to_tasks.py --dry-run   # preview only, write nothing
     uv run --project . python scripts/mail_to_tasks.py --no-extract --no-notify
@@ -28,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 import life_agent.core as C
+from life_agent.tasks import closed as closed_list
 from life_agent.tasks.project import Candidate, project_action_items
 from life_agent.tasks.read import pkm_root
 
@@ -85,6 +89,9 @@ def main() -> int:
     ap.add_argument("--limit", type=int, help="cap the number of emails extracted / artifacts read")
     ap.add_argument("--since", type=str, help="only artifacts extracted on/after YYYY-MM-DD")
     args = ap.parse_args()
+    if closed_list.closed():
+        print(f"mail-to-tasks: {closed_list.MOVED} Nothing done.", file=sys.stderr)
+        return 1
 
     commit = not args.dry_run
     if commit and not args.no_extract:

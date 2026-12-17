@@ -39,6 +39,7 @@ import life_agent.core.derivations as D
 import life_agent.core.outcomes as O
 import life_agent.core.reactions as R
 import life_agent.owner as owner
+import life_agent.tasks.closed as closed_list
 import life_agent.tasks.events as ev
 import life_agent.tasks.knowledge as knowledge
 from life_agent.core import config as CFG
@@ -423,7 +424,8 @@ def gtd_stale() -> bool:
         text = C.TASKS_STATE.read_text(encoding="utf-8")
     except (OSError, ValueError):  # unreadable/corrupt (incl. UnicodeDecodeError) = stale
         return True
-    return knowledge.parse_stamp(text) != (sha, knowledge.RENDER_VERSION)
+    return (knowledge.parse_stamp(text) != (sha, knowledge.RENDER_VERSION)
+            or knowledge.stamped_closed(text) != closed_list.closed())
 
 
 def _ensure_declared(root: Path, state: Path) -> None:

@@ -1,0 +1,42 @@
+"""The task list's commands from a shell: ``python -m life_agent.tasks <command>``.
+
+    import-open <file>   add the file's open tasks as new ones (tasks/import_open.py)
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from life_agent.tasks import closed as closed_list
+from life_agent.tasks import import_open, store
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="tasks", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    imp = sub.add_parser("import-open", help="add the file's open tasks as new ones",
+                         description=import_open.__doc__,
+                         formatter_class=argparse.RawDescriptionHelpFormatter)
+    imp.add_argument("file", type=Path)
+    args = ap.parse_args(argv)
+
+    if closed_list.closed():
+        print(closed_list.MOVED, file=sys.stderr)
+        return 1
+    try:
+        tasks = import_open.read_open(args.file)
+    except (OSError, import_open.ImportRefusedError) as e:
+        print(f"import-open: {e}; nothing added", file=sys.stderr)
+        return 2
+    store.init_db()
+    for reply in import_open.import_open(tasks, store.owner_user_id()):
+        print(reply)
+    print(f"Imported {len(tasks)} open task(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
