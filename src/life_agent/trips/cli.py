@@ -3,7 +3,7 @@
 
 `import-kayak` lays down the tier-3 history; `ingest <path>` upgrades a single record from a
 filed email (the mailbox-scale selection is Plan 2); `list`/`show`/`search` read the
-projection. Every write goes through commands.* -> the append-only ledger, exactly like GTD.
+projection. Every write goes through commands.* -> the append-only ledger.
 """
 from __future__ import annotations
 

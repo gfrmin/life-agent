@@ -36,17 +36,11 @@ identity-guard demo in [`examples/README.md`](./examples/README.md).
 ```
 your files ──┐ ingest
 your email ──┴──▶  pkm — cited, searchable memory ──▶  bin/ask-live     you ask; every fact cited
-                    │
-                    │  grounded action items (local model, cited, auto-filed)
-                    ▼
-                   GTD task ledger (event-sourced) ──▶  bin/gtd-web     you manage tasks on a page
-                                                   ──▶  morning digest  it pushes a summary to you
 ```
 
-You interact in exactly **two places**: `bin/ask-live` to *know* (questions in, cited answers
-out) and the task board (`bin/gtd-web`) to *act* (tasks). Everything else — email→tasks, the digest — runs
-unattended on timers. Every command, intent, and reply across these surfaces is governed by one
-grammar. Setting up the task half: [`SETUP.md`](./SETUP.md), step 4.
+You interact in **one place**: `bin/ask-live`, to *know* (questions in, cited answers out),
+governed by one grammar. A morning digest (photo scans waiting for review) runs unattended on a
+timer. The task list this repo once kept is gone: the owner's tasks are kept elsewhere.
 
 ## Why the answers are trustworthy
 
@@ -78,8 +72,7 @@ script: `scripts/ingest_sources.py --extract --chunk`). Teach it who you are wit
 The kernel ([`PRINCIPLES.md`](./PRINCIPLES.md)): **a knowledge base built from DAGs of
 trustworthy transformations, and a personal assistant — the life agent — making rational,
 utility-maximising decisions over it.** Both halves exist today. The KB and its consumers: the
-cited read path (`bin/ask-live`) over [`pkm`](./src/pkm/)'s catalogue, and an event-sourced GTD
-(`life_agent.tasks`, reached through the task board) that email auto-files into with citations. And the
+cited read path (`bin/ask-live`) over [`pkm`](./src/pkm/)'s catalogue. And the
 decision half: every answer is chosen by one Bayes act (`core/decide.bayes_act`) over a
 posterior on candidates, under a stated loss — a wrong answer costs about five times what a
 right one earns, folded from the owner's own verdicts, and the bar to commit is derived from
@@ -114,10 +107,9 @@ CLAUDE.md             operating manual for an agent working in this repo
 LICENSE               AGPL-3.0-or-later
 bin/
   ask-live            THE entrypoint: cited answers over the live corpus, fact-verified
-  mail-to-tasks       email→GTD timer entrypoint: grounded action items, auto-filed with citations
 src/
   pkm/                the KB — content-addressed extraction + transforms + DuckDB catalogue
-  life_agent/         the agent — retrieval/citation guard, event-sourced GTD (tasks), reach (task board, digest, inbox, Telegram)
+  life_agent/         the agent — retrieval/citation guard, the decider, trips, reach (digest, inbox)
 examples/
   README.md           the sample-corpus guide + the identity-guard demo
   sample-corpus/      synthetic markdown docs (Ada Lovelace) to try before your own data
@@ -140,8 +132,7 @@ docs/
 | Command | What it does |
 |---|---|
 | `bin/ask-live` | Ask one question. |
-| `bin/gtd-web` | The task board: add, sort and close tasks with buttons. |
-| `bin/daily-digest` | Morning brief, told to the owner's inbox (gfrmin/inbox-protocol) as one tell; systemd timer with a dead-man check. |
+| `bin/daily-digest` | The morning line (photo scans waiting for review), told to the owner's inbox (gfrmin/inbox-protocol) as one tell, and nothing on a day without one; systemd timer with a dead-man check. |
 | `make check` / `make score` | Tests; the scoreboard. |
 
 ## Contributing

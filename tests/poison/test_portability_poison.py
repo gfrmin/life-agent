@@ -96,7 +96,7 @@ def test_poison_the_unit_rule_reads_the_directive_not_the_filename() -> None:
     synthetic = (
         "# install:  ln -s \"$PWD/packaging/x.service\" ~/.config/systemd/user/x.service\n"
         "[Service]\n"
-        "ExecStart=%h/git/life-agent/bin/gtd-web\n"         # portable
+        "ExecStart=%h/git/life-agent/bin/daily-digest\n"    # portable
         "WorkingDirectory=/srv/deploy/life-agent\n"         # one machine
         "EnvironmentFile=/path/to/someones/.env\n"          # one machine
         "Environment=PATH=%h/.local/bin:/usr/bin:/bin\n"    # portable (note bare /bin)
@@ -221,7 +221,7 @@ def test_poison_every_wrapper_resolves_this_repo_from_a_sandbox_home(tmp_path: P
     which is every box anyone runs the suite on."""
     env, args_file, linkdir = _sandbox(tmp_path)
     names = wrappers(_ROOT)
-    assert len(names) >= 7, (
+    assert len(names) >= 4, (
         f"only {len(names)} wrapper(s) found in bin/ — the census reads the directory, so an "
         f"empty or unreadable bin/ would silently check nothing: {names}")
     for name in names:

@@ -1,23 +1,13 @@
 #!/usr/bin/env bash
-# daily-digest — the timer entrypoint for the morning GTD briefing (M-2).
-# Renders the digest over the GTD read-model and tells it to the owner's inbox as one
-# tell (and sends it to Telegram while TELEGRAM_REACH=on) (interaction contract §push:
-# outbound only, parses nothing). Meant to run from a systemd --user timer
-# (packaging/daily-digest.timer), whose drop-in gives INBOX_URL and the credential
-# inbox_token; by hand, with INBOX_URL unset, nothing is sent and the run says so.
+# daily-digest — the timer entrypoint for the morning line: the photo scans waiting for
+# review, told to the owner's inbox as one tell, and nothing on a day with none
+# (interaction contract §push: outbound only, parses nothing). Meant to run from a
+# systemd --user timer (packaging/daily-digest.timer), whose drop-in gives INBOX_URL, the
+# credential inbox_token and SCANS_REVIEW_STATUS; by hand, with INBOX_URL unset, nothing
+# is sent and the run says so.
 set -euo pipefail
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 set -a; [ -f "$root/.env" ] && source "$root/.env"; set +a
-# A systemd --user timer has no shell env — resolve the transport token and the
-# owner id from the keyring, without ever printing them.
-if [ "${TELEGRAM_REACH:-}" = on ] && [ -z "${TELEGRAM_TOKEN:-}" ]; then
-  TELEGRAM_TOKEN="$(secret-tool lookup service env key TELEGRAM_TOKEN || true)"
-  export TELEGRAM_TOKEN
-fi
-if [ -z "${JARVIS_USER_ID:-}" ]; then
-  JARVIS_USER_ID="$(secret-tool lookup service env key JARVIS_USER_ID || true)"
-  export JARVIS_USER_ID
-fi
 # Optional dead-man (generic): when HC_PING_URL is set (e.g. by a systemd drop-in
 # on the deploying box), ping <url>/start before the run, <url> on success,
 # <url>/fail on failure. Every ping is `|| true` on purpose: monitoring must

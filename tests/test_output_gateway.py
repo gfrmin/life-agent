@@ -29,20 +29,3 @@ def test_kb_root_is_outside_the_repo(monkeypatch) -> None:
     from life_agent.core import config
 
     assert _outside_repo(config.KB)
-
-
-def test_gtd_db_and_tasks_ledger_are_outside_the_repo(monkeypatch, tmp_path) -> None:
-    # The GTD writes the event ledger + the read-model under $LIFE_AGENT_KB, never into the
-    # public repo tree.
-    import importlib
-
-    monkeypatch.setenv("LIFE_AGENT_KB", str(tmp_path))
-    monkeypatch.delenv("GTD_DB_PATH", raising=False)
-    import life_agent.core.config as cfg
-
-    importlib.reload(cfg)
-    try:
-        assert _outside_repo(cfg.GTD_DB_PATH)
-        assert _outside_repo(cfg.TASKS_LEDGER)
-    finally:
-        importlib.reload(cfg)  # restore module-level paths for other tests

@@ -25,8 +25,8 @@
 # filesystem path. `/probe/{recency,subject,authority,corroborate}` trips the path-shape
 # heuristic; it is public API surface across code/tests/docs, never personal data.
 /probe
-# GTD webapp (reach/web): its JSON route namespace (`/api/board`, `/api/tasks/{id}/...`,
-# `/api/today/clear`) trips the same path-shape heuristic; public API surface, never personal data.
+# HTTP API route namespaces (Ollama's `/api/chat`, a JMAP session's `/api/`) trip the same
+# path-shape heuristic; public API surface, never personal data.
 /api
 # Kayak Trips export tool (scripts/kayak_trips_export.js): the vendor's own route namespace
 # (`/i/api/trips/trip/v3/allTrips`, `/i/api/trips/event/v1/...`) trips the same heuristic. Third-party

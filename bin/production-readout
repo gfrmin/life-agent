@@ -11,7 +11,7 @@
 # This used to be `%h/git/life-agent/.venv/bin/python scripts/production_readout.py` in the
 # unit itself, which (a) depended on a build artefact existing at a fixed path and (b) never
 # sourced .env — so LIFE_AGENT_KB had to come from a unit override, which is exactly the
-# drift trap packaging/gtd-web.service's comment warns about.
+# drift trap packaging/README.md warns about.
 set -euo pipefail
 # Resolve through symlinks (e.g. ~/.local/bin/production-readout) so root is always the repo.
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"

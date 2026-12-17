@@ -8,14 +8,11 @@ from __future__ import annotations
 
 from life_agent.core.config import (
     DECISIONS_LOG,
-    GTD_DB_PATH,
     KB,
     KITINERARY_EXTRACTOR,
     OUTCOMES_LOG,
     PKM_CONFIG,
     REACTIONS_LOG,
-    TASKS_LEDGER,
-    TASKS_STATE,
     TRIPS_DB_PATH,
     TRIPS_LEDGER,
     UTILITY_ELICITATIONS,
@@ -38,7 +35,6 @@ from life_agent.core.sources import SourceCard, render_sources_block
 __all__ = [
     "DECISIONS_LOG",
     "DEFAULT_ANSWER_MODEL",
-    "GTD_DB_PATH",
     "KB",
     "KITINERARY_EXTRACTOR",
     "OUTCOMES_LOG",
@@ -46,8 +42,6 @@ __all__ = [
     "PRICE_TABLE",
     "PRICING_VERSION",
     "REACTIONS_LOG",
-    "TASKS_LEDGER",
-    "TASKS_STATE",
     "TEMPERATURE",
     "TRIPS_DB_PATH",
     "TRIPS_LEDGER",

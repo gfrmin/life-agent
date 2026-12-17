@@ -1,11 +1,9 @@
 """Shared fixtures for life-agent's top-level test suite.
 
-Hermetic by default: no test may read or write the live KB. ``ask.main()`` runs
-the demand-led GTD refresh before connecting (interaction contract: act-layer
-state), so any test that reaches it without this redirection would project and
-re-ingest the owner's LIVE ledger into the live catalogue mid-suite — caught
-exactly once, 2026-06-11, before this fixture existed. Tests that need real GTD
-paths override these attributes themselves (see tests/test_ask_gtd_refresh.py).
+Hermetic by default: no test may read or write the live KB or the live pkm root. ``ask.main()``
+replaces the task state at every path the pkm root declares for it before connecting
+(scripts/ask.py, ensure_tasks_moved); the scratch root below declares none, so there is
+nothing to replace. Tests that need one build their own root (tests/test_ask_tasks_moved.py).
 """
 
 from __future__ import annotations
@@ -14,29 +12,13 @@ from pathlib import Path
 
 import pytest
 
-import life_agent.core as C
-
-
-@pytest.fixture(autouse=True)
-def _hermetic_gtd_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(C, "TASKS_LEDGER", tmp_path / "hermetic-events.jsonl")
-    monkeypatch.setattr(C, "TASKS_STATE", tmp_path / "hermetic-state.md")
-
 
 @pytest.fixture(autouse=True)
 def _hermetic_reach(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Telegram is off unless a test switches it on, and no door or inbox is named unless
-    a test names one: a developer's shell or a box's env must not decide which channel a
-    test exercises, nor send to a live inbox."""
-    for name in ("TELEGRAM_REACH", "INBOX_URL", "CREDENTIALS_DIRECTORY"):
+    """No inbox is named unless a test names one: a developer's shell or a box's env must
+    not send to a live inbox."""
+    for name in ("INBOX_URL", "CREDENTIALS_DIRECTORY"):
         monkeypatch.delenv(name, raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _hermetic_task_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The task list is open unless a test closes it: a box that sets TASKS_CLOSED must
-    not turn every task test into a test of the refusal."""
-    monkeypatch.delenv("TASKS_CLOSED", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +33,7 @@ def _hermetic_scans_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 def _hermetic_decisions_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The M2 driver's §6.5 unavailability record (and any leaf left unstubbed) appends to
     ``config.DECISIONS_LOG`` — which, un-redirected, is the owner's LIVE calibration
-    ledger. Same rule as the GTD paths above: hermetic by default; a test that needs a
+    ledger. Same rule as the pkm root below: hermetic by default; a test that needs a
     real path overrides it itself."""
     from life_agent.core import config as CFG
 

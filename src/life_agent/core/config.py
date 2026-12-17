@@ -13,20 +13,6 @@ from typing import Any
 KB = Path(os.environ.get("LIFE_AGENT_KB", str(Path.home() / ".life-agent/kb"))).expanduser()
 PKM_CONFIG = Path(os.environ.get("PKM_CONFIG", "~/.config/life-agent/pkm.yaml")).expanduser()
 
-# --- GTD (the agent's act layer) ---
-# Append-only event ledger (Asserted/Disposed/Superseded/Amended) — THE source of truth for
-# tasks, keyed on a content+grounding assertion identity (not message_id#index). The task list
-# is a fold of it. See life_agent/tasks/events.py.
-TASKS_LEDGER = KB / "tasks" / "events.jsonl"
-# The GTD read-model: a materialised SQLite projection of fold(TASKS_LEDGER) — a rebuildable,
-# derived view (NOT the truth; safe to delete and rebuild). The owner's Telegram id is NOT
-# stored here — it's resolved at write time from JARVIS_USER_ID (env / gnome-keyring).
-GTD_DB_PATH = Path(os.environ.get("GTD_DB_PATH", str(KB / "tasks" / "gtd.db"))).expanduser()
-# The ledger's knowledge projection (tasks/knowledge.py): fold(TASKS_LEDGER) rendered as one
-# markdown document at a stable declared path, ingested into pkm so the ask path retrieves GTD
-# state like any source. Derived, stamped with the ledger head; safe to delete and re-render.
-TASKS_STATE = KB / "tasks" / "state.md"
-
 # --- Trips (the itinerary faculty) ---
 # Append-only event ledger (Observed/Superseded/Cancelled/Amended) — THE source of truth
 # for reservations, keyed on a content-derived reservation identity (not vendor eventId).
