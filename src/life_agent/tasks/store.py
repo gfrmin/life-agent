@@ -7,7 +7,7 @@ queries are the GTD surface (lists, today, tags, counts, due, completed) — por
 verbatim from the former ``jarvis/db.py`` and now reading the projection.
 
 Schema is jarvis's ``tasks`` table plus two columns: ``identity`` (the event key linking a
-row to its assertion) and ``origin`` (``human`` | ``email``). The autoincrement ``id`` stays
+row to its assertion) and ``origin`` (``human`` | ``email`` | ``import``). The autoincrement ``id`` stays
 as the human-facing handle: the digest shows it ("[3]"), and the board addresses a task by it.
 """
 
@@ -182,8 +182,9 @@ def parse_due_date(s: str | None) -> str | None:
     if not s:
         return None
     try:
-        date.fromisoformat(s)
-        return s
+        # YYYY-MM-DD and nothing else: fromisoformat also takes "2026-W51-4" and "20261217",
+        # and a date stored in those forms would compare wrongly as text (overdue, due today)
+        return s if date.fromisoformat(s).isoformat() == s else None
     except (ValueError, TypeError):
         return None
 

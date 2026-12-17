@@ -32,6 +32,7 @@ import ask
 import mail_to_tasks
 
 from life_agent.reach import digest as reach_digest
+from life_agent.reach.web.server import dispatch
 from life_agent.tasks import __main__ as tasks_cli
 from life_agent.tasks import closed as closed_list
 from life_agent.tasks import commands, import_open, knowledge, store
@@ -66,15 +67,26 @@ def _rows() -> list[tuple[Any, ...]]:
 
 
 @pytest.mark.parametrize(("value", "closed"), [
-    (None, False), ("", False), ("0", False), ("yes", False), ("true", False),
-    ("1", True), (" 1 ", True),
+    (None, False), ("", False), ("0", False), (" 0 ", False), ("1", True), (" 1 ", True),
 ])
-def test_the_list_is_closed_only_by_tasks_closed_1(
+def test_the_list_is_closed_by_1_and_open_by_0_or_nothing(
     value: str | None, closed: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if value is not None:
         monkeypatch.setenv("TASKS_CLOSED", value)
     assert closed_list.closed() is closed
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "on", "off", "2", "closed"])
+def test_any_other_value_is_refused_loudly_never_read_as_open(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TASKS_CLOSED", value)
+    with pytest.raises(closed_list.TasksClosedValueError, match="TASKS_CLOSED"):
+        closed_list.closed()
+    with pytest.raises(closed_list.TasksClosedValueError):
+        commands.add(USER, "A task")
+    assert _ledger() == ""
 
 
 # --- every command that writes a task refuses, says so, and appends nothing ----------------
@@ -327,7 +339,7 @@ def test_import_open_adds_each_task_with_its_date_as_a_new_one(
         ("Read the manual", "inbox", None, 0, "import"),
         ("Pay the bill", "inbox", "2027-02-01", 0, "import"),
     ]
-    assert "Imported 4 open task(s)." in capsys.readouterr().out
+    assert "Imported 4 of 4 open task(s); 0 already there." in capsys.readouterr().out
 
 
 def test_import_open_adds_new_tasks_even_beside_a_closed_one_of_the_same_words(
@@ -340,6 +352,107 @@ def test_import_open_adds_new_tasks_even_beside_a_closed_one_of_the_same_words(
     assert _open_rows() == [("Renew the lease", "scheduled", "2027-01-31", 0, "import")]
     with store.get_db() as conn:
         assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2
+
+
+def test_import_open_twice_adds_each_task_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = _file(tmp_path, json.dumps(ENTRIES[:3]))
+    assert tasks_cli.main(["import-open", str(path)]) == 0
+    assert tasks_cli.main(["import-open", str(path)]) == 0
+    assert len(_open_rows()) == 3
+    assert len(_ledger().splitlines()) == 3
+    assert "Imported 0 of 3 open task(s); 3 already there." in capsys.readouterr().out
+
+
+def test_import_open_after_a_run_that_stopped_part_way_adds_each_task_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Killed between the ledger's append and the read-model's write of entry 2: run again,
+    and entry 1 is not doubled, entry 2 (in the ledger only) reaches the read-model, and
+    entry 3 is added."""
+    path = _file(tmp_path, json.dumps(ENTRIES[:3]))
+    real_apply, applied = store.apply, []
+
+    def dies_on_the_second(conn: sqlite3.Connection, event: ev.Event) -> None:
+        applied.append(event)
+        if len(applied) == 2:
+            raise KeyboardInterrupt("killed")
+        real_apply(conn, event)
+
+    monkeypatch.setattr(store, "apply", dies_on_the_second)
+    with pytest.raises(KeyboardInterrupt):
+        tasks_cli.main(["import-open", str(path)])
+    monkeypatch.setattr(store, "apply", real_apply)
+    assert len(_ledger().splitlines()) == 2 and len(_open_rows()) == 1
+
+    assert tasks_cli.main(["import-open", str(path)]) == 0
+    assert [row[0] for row in _open_rows()] == [e["text"] for e in ENTRIES[:3]]
+    assert len(_ledger().splitlines()) == 3
+
+
+@pytest.mark.parametrize("odd", ["\u2028", "\u2029", "\u0085", "\x1c", "\x0b", "\x0c"])
+def test_import_open_keeps_words_with_line_separators_in_them(
+    odd: str, tmp_path: Path,
+) -> None:
+    text = f"Before{odd}after"
+    body = json.dumps({"text": text}, ensure_ascii=False) + "\n"  # the raw character, in JSONL
+    assert odd in body or ord(odd) < 0x20  # JSON escapes the control characters
+    assert tasks_cli.main(["import-open", str(_file(tmp_path, body))]) == 0
+    assert [e.payload["text"] for e in ev.load(commands.LEDGER_PATH)] == [text]
+    assert [row[0] for row in _open_rows()] == [text]
+
+
+def test_import_open_refuses_words_that_cannot_be_written_before_adding_any(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = '{"text": "A good task"}\n{"text": "half an emoji \\ud83d"}\n'
+    assert tasks_cli.main(["import-open", str(_file(tmp_path, body))]) == 2
+    err = capsys.readouterr().err
+    assert "entry 2: text cannot be written as UTF-8" in err and "nothing added" in err
+    assert _ledger() == "" and _open_rows() == []
+
+
+@pytest.mark.parametrize("due", ["2026-W51-4", "20261217", "2026-12-17T00:00", "2026-1-7"])
+def test_a_due_date_in_any_form_but_yyyy_mm_dd_is_refused(due: str, tmp_path: Path) -> None:
+    assert commands.add(USER, "A task", due_date=due).startswith("Invalid date")
+    commands.add(USER, "Standing task")
+    assert commands.move(USER, 1, "scheduled", due).startswith("Invalid date")
+    assert tasks_cli.main(["import-open", str(_file(
+        tmp_path, json.dumps({"text": "x", "due_date": due})))]) == 2
+    assert [row[2] for row in _open_rows()] == [None]
+
+
+# --- the board, closed: 409, so the page keeps what he typed ------------------------------
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/api/tasks", {"text": "His words", "list": "inbox"}),
+    ("/api/tasks/1/complete", {}),
+    ("/api/tasks/1/delete", {}),
+    ("/api/tasks/1/today", {"is_today": False}),
+    ("/api/tasks/1/move", {"list": "next"}),
+    ("/api/tasks/1/due", {"list": "scheduled", "due_date": "2027-01-01"}),
+    ("/api/today/clear", {}),
+])
+def test_the_board_on_a_closed_list_answers_409_and_changes_nothing(
+    path: str, body: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands.add(USER, "Standing task", is_today=True)
+    ledger = _ledger()
+    _close(monkeypatch)
+    status, payload = dispatch(USER, "POST", path, json.dumps(body).encode())
+    assert (status, payload) == (409, {"error": MOVED})
+    assert _ledger() == ledger
+
+
+def test_the_page_keeps_the_typed_words_when_the_add_is_refused() -> None:
+    """The page clears its box only after a 2xx: a 409 throws in api(), mutate() is false."""
+    page = (Path(__file__).resolve().parents[1]
+            / "src/life_agent/reach/web/index.html").read_text()
+    assert "if (!res.ok) throw" in page
+    submit = page.split('getElementById("addForm").addEventListener')[1]
+    assert submit.index("if (!ok) return;") < submit.index('getElementById("addText").value = ""')
 
 
 @pytest.mark.parametrize(("entry", "said"), [

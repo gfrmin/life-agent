@@ -13,20 +13,29 @@ one object per line, each an open task:
                 ``inbox``.
 - ``is_today``  on today's focus; absent: false.
 
-Any other key, or a value out of these, refuses the whole file, naming the entry, and
-nothing is added. Each task gets a fresh identity (``origin`` ``import``), so a file
-imported twice adds its tasks twice. While the list is closed (``tasks.closed``) it
-refuses before it reads the file.
+Lines end at ``\n`` alone, so a task's words may hold U+2028 and the like. Any other key,
+a value out of these, or words that cannot be written as UTF-8 (a lone surrogate) refuse
+the whole file, naming the entry, and nothing is added.
+
+Each entry's identity is made from the file's bytes and its number in the file
+(``origin`` ``import``): new beside every task the list has had, and the same on every run
+of the same file. An entry whose identity the ledger already holds is skipped, so a file
+imported twice, or again after a run that stopped part way, adds each task once; and the
+read-model is rebuilt from the ledger afterwards, so an entry the ledger took but the
+read-model never did is there too. While the list is closed (``tasks.closed``) it refuses
+before it reads the file.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from life_agent.tasks import commands, store
+from life_agent.tasks import events as ev
 
 KEYS = frozenset({"text", "due_date", "list", "is_today"})
 ORIGIN = "import"
@@ -38,6 +47,7 @@ class ImportRefusedError(ValueError):
 
 @dataclass(frozen=True)
 class OpenTask:
+    identity: str
     text: str
     list_name: str
     due_date: str | None
@@ -50,12 +60,12 @@ def _entries(raw: str) -> list[Any]:
         if raw.lstrip().startswith("["):
             entries = json.loads(raw)
             return entries if isinstance(entries, list) else [entries]
-        return [json.loads(line) for line in raw.splitlines() if line.strip()]
+        return [json.loads(line) for line in raw.split("\n") if line.strip()]
     except json.JSONDecodeError as e:
         raise ImportRefusedError(f"not JSON: {e}") from e
 
 
-def _task(n: int, entry: Any) -> OpenTask:
+def _task(file_sha: str, n: int, entry: Any) -> OpenTask:
     """Entry ``n`` (from 1) as an open task, or refused with what is wrong with it."""
     if not isinstance(entry, dict):
         raise ImportRefusedError(f"entry {n}: not an object")
@@ -64,6 +74,10 @@ def _task(n: int, entry: Any) -> OpenTask:
     text = entry.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ImportRefusedError(f"entry {n}: no text")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise ImportRefusedError(f"entry {n}: text cannot be written as UTF-8 ({e.reason})") from e
     due = entry.get("due_date")
     if due is not None and (not isinstance(due, str) or store.parse_due_date(due) != due):
         raise ImportRefusedError(f"entry {n}: due_date {due!r} is not YYYY-MM-DD")
@@ -74,18 +88,32 @@ def _task(n: int, entry: Any) -> OpenTask:
     is_today = entry.get("is_today", False)
     if not isinstance(is_today, bool):
         raise ImportRefusedError(f"entry {n}: is_today {is_today!r} is not true or false")
-    return OpenTask(text=text.strip(), list_name=list_name, due_date=due, is_today=is_today)
+    identity = hashlib.sha256(f"{ORIGIN}\x1f{file_sha}\x1f{n}".encode()).hexdigest()
+    return OpenTask(identity=identity, text=text.strip(), list_name=list_name, due_date=due,
+                    is_today=is_today)
 
 
 def read_open(path: Path) -> list[OpenTask]:
     """Every task in the file, all checked before any is added."""
-    return [_task(n, entry) for n, entry in enumerate(_entries(path.read_text("utf-8")), 1)]
+    data = path.read_bytes()
+    try:
+        raw = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ImportRefusedError(f"not UTF-8: {e}") from e
+    sha = hashlib.sha256(data).hexdigest()
+    return [_task(sha, n, entry) for n, entry in enumerate(_entries(raw), 1)]
 
 
 def import_open(tasks: list[OpenTask], user_id: int) -> list[str]:
-    """Add each task as a new one; the list's answer for each, in order."""
-    return [
+    """Add each task the ledger does not hold yet, then rebuild the read-model from the
+    ledger; the list's answer for each task, in order ("Already imported" when skipped)."""
+    known = ev.known_identities(ev.load(commands.LEDGER_PATH))
+    replies = [
+        f"Already imported: {t.text}" if t.identity in known else
         commands.add(user_id, t.text, list_name=t.list_name, due_date=t.due_date,
-                     is_today=t.is_today, origin=ORIGIN)
+                     is_today=t.is_today, identity=t.identity, origin=ORIGIN)
         for t in tasks
     ]
+    with store.get_db() as conn:
+        store.rebuild(conn, ev.load(commands.LEDGER_PATH))
+    return replies

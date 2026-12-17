@@ -32,9 +32,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"import-open: {e}; nothing added", file=sys.stderr)
         return 2
     store.init_db()
-    for reply in import_open.import_open(tasks, store.owner_user_id()):
+    replies = import_open.import_open(tasks, store.owner_user_id())
+    for reply in replies:
         print(reply)
-    print(f"Imported {len(tasks)} open task(s).")
+    added = sum(reply.startswith("Added") for reply in replies)
+    print(f"Imported {added} of {len(tasks)} open task(s); {len(tasks) - added} already there.")
     return 0
 
 

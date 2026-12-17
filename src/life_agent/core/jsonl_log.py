@@ -28,7 +28,11 @@ def append_line(path: Path, line: str) -> None:
 
 def read_lines(path: Path) -> list[str]:
     """Every non-empty line in file order — the canonical replay order. A missing file
-    means no evidence yet (empty list); blank lines are skipped, never sorted."""
+    means no evidence yet (empty list); blank lines are skipped, never sorted.
+
+    Lines end at ``\n`` alone, the only ending ``append_line`` writes: a line written with
+    ``ensure_ascii=False`` may hold U+2028, U+0085 and the other characters ``splitlines``
+    would also break at, and breaking there would drop the entry as garbage."""
     if not path.exists():
         return []
-    return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [line for line in path.read_text(encoding="utf-8").split("\n") if line]
