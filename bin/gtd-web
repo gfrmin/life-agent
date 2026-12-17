@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gtd-web — the GTD webapp: a direct-manipulation button surface over the event-sourced GTD store
-# (a reach channel, like the Telegram bot). Sources .env (LIFE_AGENT_KB), then serves the page +
+# (the reach channel for tasks). Sources .env (LIFE_AGENT_KB), then serves the page +
 # a small JSON API that routes through tasks.commands / tasks.store. Binds 0.0.0.0 by default
 # (firewalled host, reachable over Tailscale); no auth beyond the network boundary. Ctrl-C to stop.
 #   gtd-web                                  # bind 0.0.0.0:8797 (defaults)

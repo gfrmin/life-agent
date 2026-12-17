@@ -6,14 +6,13 @@ paths, ports and ids, and the wrapper does the environment resolution.
 
 | unit | wrapper | what it is |
 |---|---|---|
-| `jarvis.service` | `bin/jarvis` | the reach channel for tasks (the door's room; Telegram when on) |
-| `gtd-web.service` | `bin/gtd-web` | the GTD board (`:8797`) |
+| `gtd-web.service` | `bin/gtd-web` | the GTD board (`:8797`), the reach channel for tasks |
 | `daily-digest.{service,timer}` | `bin/daily-digest` | the scheduled briefing |
+| `production-readout.{service,timer}` | `bin/production-readout` | the weekly calibration readout |
 
 The bridge (`bin/answer-bridge`) and the trips timeline (`bin/trips-web`) had units here
-until 2026-12-16, when the owner retired ask/decide and trips from production; the units
-are in git history.
-| `production-readout.{service,timer}` | `bin/production-readout` | the weekly calibration readout |
+until 2026-12-16, when the owner retired ask/decide and trips from production, and the chat
+bot's until 2026-12-17; the units are in git history.
 
 The two timer wrappers share an optional
 `HC_PING_URL` hook — when set, they ping `<url>/start` / `<url>` / `<url>/fail`
@@ -23,8 +22,8 @@ around the run, and a ping failure never fails the job.
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"                            # from anywhere in the repo
-ln -s "$PWD"/packaging/jarvis.service ~/.config/systemd/user/    # PII-OK: standard XDG + repo-relative paths
-systemctl --user daemon-reload && systemctl --user enable --now jarvis.service
+ln -s "$PWD"/packaging/gtd-web.service ~/.config/systemd/user/   # PII-OK: standard XDG + repo-relative paths
+systemctl --user daemon-reload && systemctl --user enable --now gtd-web.service
 ```
 
 A `cp`-installed unit is a second copy free to drift, and this directory stops being the

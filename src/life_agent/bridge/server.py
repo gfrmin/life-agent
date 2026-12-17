@@ -1021,8 +1021,7 @@ def build_deps() -> BridgeDeps:
 
 
 def _shutdown(server: BridgeServer) -> None:
-    """The SIGTERM/SIGINT cleanup: exit through ``main()``'s own ``try/finally`` (the
-    convention ``reach/jarvis.py`` uses)."""
+    """The SIGTERM/SIGINT cleanup: exit through ``main()``'s own ``try/finally``."""
     sys.exit(0)
 
 

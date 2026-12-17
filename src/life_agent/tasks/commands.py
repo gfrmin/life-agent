@@ -2,7 +2,7 @@
 
 Each command validates, appends event(s) to the ledger (``events.py``, the truth), folds
 them into the read-model (``store.apply``), and returns the same human-readable reply the
-old ``jarvis/db.py`` returned — the strings the Telegram bot sends back. The ledger write
+old ``jarvis/db.py`` returned — the strings the board shows. The ledger write
 comes first; the projection is a derived view that a ``store.rebuild`` can always recover.
 
 Identity is origin-aware: a human command mints a unique identity (typing the same task
@@ -43,10 +43,10 @@ def add(
     origin: str = "human",
     valid_time: str | None = None,
 ) -> str:
-    """Add a task. ``identity``, when the transport names one, makes the add happen once.
-    ``replaces`` names what the earlier wordings of the same message were answered under
-    (reach/words.py): whichever of them is still an open task is closed as superseded by
-    the new one, so a corrected message leaves one task and not two. The new task is put
+    """Add a task. ``identity``, when the caller names one, makes the add happen once.
+    ``replaces`` names the identities earlier wordings of the same task were added under:
+    whichever of them is still an open task is closed as superseded by the new one, so a
+    corrected wording leaves one task and not two. The new task is put
     where he had put the old one, so a corrected typo does not undo his sorting: in its
     list, unless the new words name a list; on its date, unless they name a date or a
     list (naming a list alone clears a date, as ``move`` does); on today's focus."""
@@ -57,8 +57,8 @@ def add(
         return f"Invalid date '{due_date}'. Use YYYY-MM-DD format."
     ident = identity or ev.new_identity()
     if identity is not None:
-        # a transport that names the task (a message's id) may answer that message again:
-        # the task is there already, and nothing is added (reach/matrix.py)
+        # a caller that names the task (by an identity of its own) may add it again:
+        # the task is there already, and nothing is added
         with store.get_db() as conn:
             there = conn.execute(
                 "SELECT id, text FROM tasks WHERE identity = ?", (identity,)

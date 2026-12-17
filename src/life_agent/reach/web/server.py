@@ -1,6 +1,6 @@
 """GTD webapp — a direct-manipulation reach channel over the event-sourced GTD store.
 
-NLU (the CLI ask path, the Telegram bot) is sometimes the wrong tool for what is really direct
+Typed words are the wrong tool for what is really direct
 manipulation — "complete this", "move that to next", "mark today", "set a due date". This is a
 button surface for exactly that: a tiny stdlib ``http.server`` that serves one self-contained
 page and a small JSON API. It is a **reach channel** (same category as ``reach.telegram`` — a
@@ -8,7 +8,7 @@ dumb transport, no truth of its own), which is why it lives under ``reach/`` rat
 the answer-brain ``bridge`` (that one serves the *body*, not the owner).
 
 Every write goes through the existing command seam (``tasks.commands``) so it lands in the
-append-only ledger exactly like a Telegram command; reads go through ``tasks.store.get_board``.
+append-only ledger like every other write; reads go through ``tasks.store.get_board``.
 The webapp never touches SQLite or the ledger directly. After each mutation it returns the freshly
 re-read board, so the page re-renders from one authoritative source with no client-side state to
 sync.
@@ -17,15 +17,14 @@ sync.
 override ``protocol_version`` to 1.1): connection-per-request means a polling browser never holds
 a keep-alive connection open and stalls the single accept loop. Requests are millisecond SQLite
 reads/writes; serialising them is imperceptible for a personal single-user app, and it sidesteps
-intra-process write races entirely. Cross-process concurrency with ``jarvis.service`` /
+intra-process write races entirely. Cross-process concurrency with
 ``mail-to-tasks`` is the pre-existing, safe case (the ledger is truth; folds are idempotent under
 WAL).
 
 **No auth.** ``LIFE_AGENT_WEB_HOST`` defaults to ``0.0.0.0`` (owner runs it on a firewalled host,
 reachable from the phone/laptop over Tailscale). The network boundary is the only gate — same
 posture as the bridge. Do not expose this publicly without adding authentication. The owner id is
-never hard-coded: it is resolved at boot from ``JARVIS_USER_ID`` (env / gnome-keyring), like
-jarvis.
+never hard-coded: it is resolved at boot from ``JARVIS_USER_ID`` (env / gnome-keyring).
 """
 from __future__ import annotations
 
@@ -223,7 +222,7 @@ def build_user_id() -> int:
 
 
 def main() -> None:
-    store.init_db()  # idempotent; the read-model normally already exists (jarvis created it)
+    store.init_db()  # idempotent; the read-model normally already exists
     server = WebServer(build_user_id())
     print(f"life-agent GTD webapp → http://{HOST}:{PORT}")
     try:

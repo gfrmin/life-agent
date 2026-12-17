@@ -6,8 +6,8 @@ The **timer/debug entrypoint** for the email→GTD pipeline; the work lives in
 chain — **extract** (run the pkm ``action_items`` transform over new emails, the
 local-model cost step) then **project** (file each fresh, grounded item once into
 the GTD inbox with a ``[src:email <Message-ID>]`` citation) — and
-pings Telegram. The grounded extraction is the safety gate; you triage in the
-Telegram bot (``list inbox`` / ``delete`` / ``move``). Process-once via a ledger,
+pings Telegram while ``TELEGRAM_REACH=on``. The grounded extraction is the safety
+gate; you triage on the task board (``bin/gtd-web``). Process-once via a ledger,
 so a task you clear never returns.
 
 This is meant to run unattended from a ``systemd --user`` timer after mail

@@ -110,42 +110,38 @@ reads, so new chunks are searchable immediately — no separate `rebuild-index`
 step. (Running the `pkm` primitives by hand? Then `pkm rebuild-index` after
 `pkm chunk --backfill` is on you.)
 
-## 4. Optional: the task half (Telegram + email→GTD)
+## 4. Optional: the task half (the task board + email→GTD)
 
 Everything above is the **know** half — ask, get a cited answer. There is also
-an **act** half: a GTD task list you manage in plain language over Telegram,
-which your email can auto-file into. It is optional and layers on separately.
+an **act** half: a GTD task list you manage on a small web page, which your
+email can auto-file into. It is optional and layers on separately.
 
 ```bash
-# a) a Telegram bot: talk to @BotFather, /newbot, copy the token.
-#    Your numeric user id: message @userinfobot and it replies with it.
-export TELEGRAM_TOKEN=123456:ABC...
-export JARVIS_USER_ID=<your numeric id>      # the bot answers only this user
+# a) the owner id the list is kept under (any number; set it once and keep it)
+export JARVIS_USER_ID=<a number>
 
-# b) the language→intent step runs on Anthropic haiku (local Ollama deprecated
-#    2026-08-17); ANTHROPIC_API_KEY resolves env-then-keyring, and
-#    JARVIS_NLU_MODEL overrides the default dated haiku pin if needed
-
-# c) run the bot (a long-running poller — supervise it however you like:
-#    a systemd --user service, tmux, whatever you already use)
-uv run --project . python -m life_agent.reach.jarvis
+# b) serve the board (a long-running server on :8797 — supervise it however you
+#    like: packaging/gtd-web.service, tmux, whatever you already use).
+#    LIFE_AGENT_WEB_HOST / LIFE_AGENT_WEB_PORT change where it binds.
+bin/gtd-web
 ```
 
-Message it `help` for what it understands (`add buy milk`, `list inbox`,
-`done 3`, …). Secrets resolve from the environment first, then gnome-keyring
-(`secret-tool`) if you have one — plain `export` is fine.
+Add, sort, schedule and close tasks with buttons. Secrets resolve from the
+environment first, then gnome-keyring (`secret-tool`) if you have one — plain
+`export` is fine.
 
 **Email→GTD (optional, on top).** Once your mail is ingested into pkm (declare
 your mailboxes as a `kind: jmap` root in `data-sources.yaml`, step 3; mail is read
 from Fastmail over JMAP with the token under `FASTMAIL_TOKEN`, never from a local
 Maildir), `bin/mail-to-tasks` extracts
 **grounded** action items from new mail with the local model and files each one
-once into the GTD inbox, cited `[src:email <Message-ID>]`; you triage in
-Telegram. `--dry-run` previews without writing anything. Meant to run from a
+once into the GTD inbox, cited `[src:email <Message-ID>]`; you triage on
+the board. `--dry-run` previews without writing anything. Meant to run from a
 timer after your mail sync.
 
-**Morning digest (optional).** `bin/daily-digest` sends the today / overdue /
-due-today / up-next / inbox summary through the same bot. Install the timer:
+**Morning digest (optional).** `bin/daily-digest` tells the today / overdue /
+due-today / up-next / inbox summary to your inbox (`INBOX_URL`), and on Telegram
+while `TELEGRAM_REACH=on`. Install the timer:
 `ln -s "$PWD"/packaging/daily-digest.{service,timer} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now daily-digest.timer` <!-- PII-OK: standard XDG + repo-relative paths -->
 (07:00 daily, `Persistent=true` catches up a missed morning).
 
@@ -159,8 +155,8 @@ You interact in exactly **two places**; everything else runs on timers.
 - **To know — `bin/ask-live`.** One-shot for a quick question; run it bare for
   a REPL session. One line grammar, identical in both: a plain question,
   `/tell <fact about you>`, `/react <id> g|b`.
-- **To act — the Telegram bot.** Capture and triage tasks in plain language;
-  say `help` for the vocabulary.
+- **To act — the task board (`bin/gtd-web`).** Capture and triage tasks with
+  buttons.
 
 **The verdict prompt is how it gets better.** After each REPL answer, ask-live
 asks `[g]ood / [b]ad / Enter` — one bit, logged to a dated journal at
