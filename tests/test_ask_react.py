@@ -138,7 +138,7 @@ def test_ambiguous_prefix_errors_and_writes_nothing(tmp_path: Path) -> None:
 # --- I3: where a verdict is WRITTEN — through the bridge when it is up ------- #
 #
 # `bridge/server.py`'s /log_reaction is how a verdict reaches the running bridge; ask-live is
-# the primary dogfood surface, so its verdicts take the same route Jarvis's do. The reaction
+# the primary dogfood surface, so its verdicts take that route. The reaction
 # log stays the source of truth, so the
 # bridge leg is strictly fail-open: a verdict is never lost, and never written twice.
 

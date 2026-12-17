@@ -1,6 +1,6 @@
 """The reach→know client (core/ask_client.py) — hermetic.
 
-Jarvis's `question` intent routes to the SAME executor read-path the terminal uses
+Every surface routes a question to the SAME executor read-path the terminal uses
 (interaction-contract: asking about your life is *know*, whatever transport carried it):
 one call answers (decide_via_loop → render_view), logs the terminal decision through the
 bridge's /log_decision (so the one-bit verdict folds through the existing reaction loop),
@@ -80,7 +80,7 @@ def test_answer_names_a_down_stack(monkeypatch: Any) -> None:
 
 def test_post_surfaces_the_500_body(monkeypatch: Any) -> None:
     # The bridge RETURNS a seam failure's name in the 500 body (server.py: "visible to
-    # the caller, never swallowed") — the PRODUCTION transport (jarvis → ask_client)
+    # the caller, never swallowed") — the shared transport (ask_client)
     # must carry it into the raised error, exactly like scripts/ask.py's _http_post
     # (review Major: the fix landed on one of three near-identical transports).
     import io

@@ -8,7 +8,7 @@ Outputs). The identity that keys their caches is owned by
 the client for a cache MISS; a warm replay never touches it.
 
 The API key resolves env-then-keyring (:func:`life_agent.core.llm.secret`), so the
-bridge and jarvis processes need no exported environment.
+bridge process needs no exported environment.
 """
 from __future__ import annotations
 

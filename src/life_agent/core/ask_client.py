@@ -1,7 +1,7 @@
 """The reach→know client: answer a question through the ONE executor, from any transport.
 
 Interaction contract: *asking about your life is know*, whatever surface carried the
-question — so a reach transport (Jarvis/Telegram) never re-implements the read-path; it
+question — so a surface (ask-live, the eval) never re-implements the read-path; it
 calls this. One function answers (``executor.decide_via_loop`` → ``render_view``, the same
 credence grammar every surface renders), logs the terminal decision through the bridge's
 ``/log_decision`` (so the owner's one-bit verdict folds through the EXISTING reaction

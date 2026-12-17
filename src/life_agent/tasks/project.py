@@ -5,7 +5,7 @@ A thin, idempotent *producer* of events into the agent's one task ledger
 + cited by its email's Message-ID via the lineage walk in ``read.py``) and files every
 not-yet-known assertion **once**, through the command layer (``commands.add``), as an
 ``Asserted(origin="email")`` event. The read-model updates as a fold; a task the human later
-clears in Jarvis becomes a first-class ``Disposed`` event (no capture/diff) — so "already
+clears on the board becomes a first-class ``Disposed`` event (no capture/diff) — so "already
 handled" is just membership in the ledger's known identities, keyed on a content+grounding
 **assertion identity** (not a positional ``message_id#index``).
 

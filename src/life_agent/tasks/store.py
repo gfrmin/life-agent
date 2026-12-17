@@ -39,7 +39,7 @@ def get_db() -> sqlite3.Connection:
 def owner_user_id(db_path: Path | None = None) -> int:
     """The GTD user id: JARVIS_USER_ID (env/keyring), else the store's sole user.
 
-    THE owner-resolution convention (jarvis, mail_to_tasks, the digest, the webapps
+    THE owner-resolution convention (mail_to_tasks, the digest, the webapps
     all resolve through here — one convention, not per-surface scans). Loud when it
     cannot resolve: a digest sent to a guessed user is worse than none."""
     import os

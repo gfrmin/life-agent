@@ -277,7 +277,7 @@ base rate.
 ## 7. The read path
 
 ```
-scripts/ask.py / reach/jarvis.py
+scripts/ask.py
   └─ core/ask_client.drive
        └─ core/executor.run_pass     the loop; holds NO posterior and picks NO action
             └─ bridge/server.py      :8798 gathers and SHAPES evidence, and hosts the decider

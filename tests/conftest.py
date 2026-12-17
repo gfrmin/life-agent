@@ -28,8 +28,7 @@ def _hermetic_reach(monkeypatch: pytest.MonkeyPatch) -> None:
     """Telegram is off unless a test switches it on, and no door or inbox is named unless
     a test names one: a developer's shell or a box's env must not decide which channel a
     test exercises, nor send to a live inbox."""
-    for name in ("TELEGRAM_REACH", "DOOR_URL", "DOOR_SERVER", "JARVIS_DOOR_ACCOUNT",
-                 "JARVIS_DOOR_OWNER", "INBOX_URL", "CREDENTIALS_DIRECTORY"):
+    for name in ("TELEGRAM_REACH", "INBOX_URL", "CREDENTIALS_DIRECTORY"):
         monkeypatch.delenv(name, raising=False)
 
 

@@ -87,11 +87,10 @@ ignore = ["N812"]
 known-first-party = ["life_agent", "pkm"]
 
 [tool.ruff.lint.per-file-ignores]
-# Long SQL strings + the bot's LLM system prompt read clearer on one line than wrapped.
+# Long SQL strings read clearer on one line than wrapped.
 # The GTD read-model: long SQL read queries.
 "src/life_agent/tasks/store.py" = ["E501"]
-# The Telegram reach: the LLM system prompt + the digest's SQL.
-"src/life_agent/reach/jarvis.py" = ["E501"]
+# The digest's SQL.
 "src/life_agent/reach/digest.py" = ["E501"]
 
 [tool.mypy]
